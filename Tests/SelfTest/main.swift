@@ -1,11 +1,17 @@
 import AppKit
 // Drives a debug build of the app through its test hook, with throwaway notes and settings.
-// usage: selftest build/debug/DesktopPad.app focus|editing|tables|themes|notes|windows|saving|look [folder for pictures]
+// usage: selftest build/debug/DesktopPad.app focus|editing|tables|themes|notes|windows|saving|sync|look [folder for pictures]
 // Every group except "focus" keeps its windows invisible and never takes the keyboard.
 let app = URL(fileURLWithPath: CommandLine.arguments[1]), group = CommandLine.arguments[2]
-let dir = FileManager.default.temporaryDirectory.appendingPathComponent("selftest-\(group)-\(getpid())")
+/// The sync group runs two copies of the app, as if on two Macs.
+var dir = FileManager.default.temporaryDirectory.appendingPathComponent("selftest-\(group)-\(getpid())")
+let shared = FileManager.default.temporaryDirectory.appendingPathComponent("selftest-shared-\(getpid())"), firstDir = dir
+var other: NSRunningApplication?
+/// Talks to the other copy from now on.
+func swap() { dir = dir == firstDir ? URL(fileURLWithPath: firstDir.path + "-b") : firstDir; let r = run; run = other; other = r }
 try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-let suite = "local.desktoppad." + dir.lastPathComponent, hook = Notification.Name("local.desktoppad.test." + dir.lastPathComponent)
+var suite: String { "local.desktoppad." + dir.lastPathComponent }
+var hook: Notification.Name { .init("local.desktoppad.test." + dir.lastPathComponent) }
 setvbuf(stdout, nil, _IOLBF, 0)
 var run: NSRunningApplication!, fails = 0
 func wait(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }
@@ -18,7 +24,7 @@ func send(_ c: String) -> [String: Any] {
     let r = ask(c); if r.isEmpty { fails += 1; print("FAIL no reply to", c.prefix(20)); if kill(run.processIdentifier, 0) != 0 { print("FAIL the app is gone"); exit(1) } }; return r }
 func launch(activates: Bool = false) {
     let c = NSWorkspace.OpenConfiguration(); c.activates = activates; c.createsNewApplicationInstance = true; c.addsToRecentItems = false
-    c.environment = ["focus"].contains(group) ? ["PAD_DIR": dir.path] : ["PAD_DIR": dir.path, "PAD_QUIET": "1"]; run = nil
+    c.environment = ["focus"].contains(group) ? ["PAD_DIR": dir.path] : ["PAD_DIR": dir.path, "PAD_QUIET": "1", "PAD_SYNC": shared.path, "PAD_MAC": dir == firstDir ? "aa" : "bb"]; run = nil
     NSWorkspace.shared.openApplication(at: app, configuration: c) { a, e in DispatchQueue.main.async { run = a; if let e { print("launch error", e); exit(1) } } }
     while run == nil { wait(0.05) }
     for _ in 0..<20 { if !ask("state", 8).isEmpty { return } }
@@ -68,6 +74,14 @@ case "focus":
     _ = send("hover:hello"); s = send("press:Pull out"); s = send("click:hello")
     check("clicking a pulled-out note gives it the keyboard, pad goes back", s.windows.first?["key"] as? Bool == true && s.str("place") == "desktop" && front() == before)
     s = send("key:esc"); check("Esc releases the keyboard, note stays visible", s.windows.first?["key"] as? Bool == false && s.windows.first?["onScreen"] as? Bool == true && front() == before)
+    _ = send("front"); s = send("menu:Send Pad to Desktop")
+    check("the menu offers to send the pad back", (s["menu"] as? [String] ?? []).prefix(2) == ["Send Pad to Desktop", "Hide Pad"], s["menu"] ?? "")
+    check("  and it goes back and stays there", s.str("place") == "desktop" && s.on("visible") && !s.on("key"))
+    s = send("menu:Bring Pad to Front"); check("the menu brings it to the front, ready to type", s.str("place") == "front" && s.on("key") && s.str("focus") == "note", s["menu"] ?? "")
+    s = send("menu:"); check("closing the menu without choosing changes nothing", s.str("place") == "front" && s.on("key"))
+    s = send("menu:Hide Pad"); check("the menu hides the pad", !s.on("visible") && !s.on("key") && front() == before)
+    s = send("menu:Show Pad"); check("and shows it again", (s["menu"] as? [String] ?? []).first == "Show Pad" && !(s["menu"] as? [String] ?? []).contains("Hide Pad") && s.on("visible") && s.on("key") && s.str("place") == "front", s["menu"] ?? "")
+    _ = send("menu:Hide Pad"); s = send("toggle"); check("the shortcut also brings back a hidden pad", s.on("visible") && s.on("key")); _ = send("key:esc")
 
 case "editing":
     launch(); s = send("state"); same("nothing is active while the pad rests on the desktop", s.str("focus"), ""); s = send("front")
@@ -170,7 +184,7 @@ case "notes":
     _ = send("key:esc"); same("only written notes are saved", db("select count(*) from notes"), "3"); _ = send("front"); _ = send("type:fourth"); crash(); launch(); s = send("state"); same("a half-written note survives a force quit", s.rows, ["first", "fourth", "third", "second"])
     s = send("front"); s = send("key:down"); same("Down goes from the new note to the first note", s.str("text"), "first"); s = send("key:up"); same("  and Up comes back", s.str("text"), ""); s = send("key:up"); same("  then on to search", s.str("focus"), "search"); s = send("type:zzz"); s = send("key:return"); same("Return in search adds nothing", [s.rows.count, s.str("query").count], [0, 3])
     _ = send("key:cmd+n"); s = send("state"); same("Command-N leaves search", [s.str("query"), s.str("focus"), "\(s.rows.count)"], ["", "note", "4"]); _ = send("key:esc")
-    for t in ["first", "second", "third", "fourth"] { _ = send("hover:" + t); _ = send("press:More"); _ = send("press:Delete") }; wait(1.5)
+    for t in ["first", "second", "third", "fourth"] { let a = send("hover:" + t), b = send("press:More"); s = send("press:Delete"); if s.rows.contains(t) { print("  not deleted:", t, a.buttons, b.buttons, s.buttons, s.rows, s.str("focus")) } }; wait(1.5)
     for t in ["Router at 192.168.1.1", "Café çeşme IŞIK", "Parking level 3", "Dentist 14:00"] { s = send("add:" + t) }
     same("newest first", s.rows, ["Dentist 14:00", "Parking level 3", "Café çeşme IŞIK", "Router at 192.168.1.1"])
     _ = send("hover:Router at 192.168.1.1"); s = send("press:Pin to top"); same("pin", s.rows[0], "Router at 192.168.1.1")
@@ -211,6 +225,13 @@ case "windows":
         s = send("screens"); same("  stays after a display change", frame(s), m); crash(); launch(); s = send("state"); same("  and after a force quit", frame(s), m)
     }
 
+    for order in ["before", "after"] {
+        _ = send("front"); s = send("pick:\(order),Send Pad to Desktop"); check("menu, keyboard lost \(order) it opens: sends the pad back", s.str("place") == "desktop" && s.on("visible") && (s["menu"] as? [String] ?? []).prefix(2) == ["Send Pad to Desktop", "Hide Pad"], s["menu"] ?? "")
+        s = send("pick:\(order),Bring Pad to Front"); check("  brings it to the front", s.str("place") == "front" && s.on("visible"))
+        s = send("pick:\(order),Hide Pad"); check("  hides it", !s.on("visible")); s = send("pick:\(order),Show Pad"); check("  shows it again", s.on("visible") && s.str("place") == "front" && !(s["menu"] as? [String] ?? []).contains("Hide Pad"), s["menu"] ?? "")
+    }
+    _ = send("pick:after,Hide Pad"); s = send("toggle"); check("the shortcut brings back a hidden pad", s.on("visible") && s.str("place") == "front"); _ = send("key:esc")
+
 case "saving":
     try! "old first line\nsecond\n".write(to: dir.appendingPathComponent("pad.txt"), atomically: true, encoding: .utf8)
     launch(); s = send("toggle"); same("text from the first version becomes a note", s.rows, ["old first line\nsecond"]); check("  the old file is kept", FileManager.default.fileExists(atPath: dir.appendingPathComponent("pad-imported.txt").path))
@@ -221,11 +242,41 @@ case "saving":
         launch()
     }
     same("force quit 0.1 s after typing, 10 times: lost", lost, 0)
-    s = send("seed:5000"); wait(1); same("5,000 notes on disk", db("select count(*) from notes"), "5001"); run.terminate(); gone()
+    s = ask("seed:5000", 200) /* slow while other groups run */; wait(1); same("5,000 notes on disk", db("select count(*) from notes"), "5001"); run.terminate(); gone()
     var t = Date(); launch(); print("  start with 5,000 notes:", String(format: "%.2f s", Date().timeIntervalSince(t)))
     _ = send("key:cmd+f"); t = Date(); s = send("type:seed 49"); print("  typing 7 letters in search:", String(format: "%.2f s, of which 0.12 is the test's own wait", Date().timeIntervalSince(t)), s["count"] ?? "")
     check("  only a page of views exists", (s["views"] as? Int ?? 99) <= 30)
     let ps = Process(); ps.executableURL = URL(fileURLWithPath: "/bin/ps"); ps.arguments = ["-o", "rss=,%cpu=", "-p", "\(run.processIdentifier)"]; wait(2); try! ps.run(); ps.waitUntilExit()
+
+case "sync":
+    let pause = { wait(3) } // Longer than the app waits after typing, and long enough for the other copy to look.
+    let list = { ((try? FileManager.default.contentsOfDirectory(atPath: shared.path)) ?? []).filter { $0.hasSuffix(".md") }.sorted() }
+    launch(); s = send("add:Milk"); wait(1.5); same("nothing leaves this Mac until sync is on", FileManager.default.fileExists(atPath: shared.path), false)
+    s = send("sync:on"); same("turning it on says so", s.str("footer"), "Sync is on"); pause(); same("the note is a file now", list().map { $0.hasPrefix("Milk ") }, [true])
+    swap(); try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    launch(); _ = send("add:Bread"); _ = send("sync:on"); pause(); s = send("state"); same("the second Mac gets the note and keeps its own", s.rows.sorted(), ["Bread", "Milk"])
+    swap(); s = send("state"); same("and the first Mac gets the other one", s.rows.sorted(), ["Bread", "Milk"]); check("status", s.str("sync").hasPrefix("Up to date"), s.str("sync"))
+    _ = send("click:Milk"); _ = send("type: and eggs"); swap(); pause(); s = send("state"); check("typing arrives", s.rows.contains("Milk and eggs"), s.rows)
+    // The first Mac still has its cursor in that note when a change arrives.
+    _ = send("click:Milk"); _ = send("key:return"); _ = send("type:Jam"); swap(); pause(); s = send("state")
+    same("a change arrives in the note you are in, and the cursor stays", [s.str("text"), "\(s.sel)", s.str("focus")], ["Milk and eggs\nJam", "[13, 0]", "note"])
+    s = send("type:!"); check("  and typing goes on there", s.rows.contains("Milk and eggs!\nJam"), s.rows)
+    s = send("key:cmd+z,cmd+z"); check("  Undo goes back before the change", s.rows.contains("Milk and eggs"), s.rows); _ = send("key:cmd+shift+z,cmd+shift+z"); pause()
+    // Both write in the same note before they hear from each other.
+    post("click:Milk"); wait(0.2); post("type: A"); swap(); post("click:Milk"); wait(0.2); post("type: B"); wait(4); s = send("state"); let mine = s.rows.sorted(); swap(); s = send("state")
+    same("both Macs end up the same", s.rows.sorted(), mine); let all = mine.joined(separator: "\n---\n"); check("  with both versions", all.contains(" A") && all.contains(" B"), mine)
+    _ = send("key:esc"); s = send("clipimage"); _ = send("front"); _ = send("key:cmd+n"); _ = send("key:cmd+v"); s = send("type:A picture"); _ = send("key:esc"); pause()
+    let pictures = { (d: URL) in ((try? FileManager.default.contentsOfDirectory(atPath: d.appendingPathComponent("images").path)) ?? []).filter { $0.hasSuffix(".png") } }
+    same("a picture travels too", pictures(firstDir), pictures(URL(fileURLWithPath: firstDir.path + "-b"))); same("  one", pictures(shared).count, 1)
+    _ = send("hover:Bread"); _ = send("press:More"); _ = send("press:Delete"); swap(); wait(0.8); s = send("state"); check("deleting waits while Undo is there", s.rows.contains("Bread")); pause(); s = send("state"); check("  then the note goes on the other Mac too", !s.rows.contains("Bread"), s.rows)
+    // Quit straight after typing.
+    _ = send("add:Last words"); run.terminate(); gone(); check("the last change leaves before the app quits", list().contains { $0.hasPrefix("Last words ") }, list())
+    swap(); post("click:Milk"); wait(0.2); post("type:|crash"); wait(0.1); crash(); launch(); pause(); check("sync is still on after a force quit, and nothing is lost", list().contains { (try? String(contentsOf: shared.appendingPathComponent($0), encoding: .utf8))?.contains("|crash") == true })
+    s = send("sync:off"); check("turning it off keeps everything", s.rows.contains("Last words") && !list().isEmpty && s.str("sync") == "Off", s.str("footer")); _ = send("add:Private"); wait(2); check("  and new notes stay here", !list().contains { $0.hasPrefix("Private") })
+    try? FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: shared.path); s = send("sync:on"); wait(3); s = send("state"); check("no permission: it says what to do", s.str("footer").contains("System Settings"), s.str("footer"))
+    try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shared.path)
+    swap(); try? FileManager.default.removeItem(at: dir); UserDefaults.standard.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: URL(fileURLWithPath: NSHomeDirectory() + "/Library/Preferences/\(suite).plist")); swap()
+    try? FileManager.default.removeItem(at: shared)
 
 case "try": // selftest <app> try <keys to print> <command> <command> ...
     launch(); for c in CommandLine.arguments[4...] { s = send(c); print("[\(c)]", CommandLine.arguments[3].split(separator: ",").map { "\($0)=\(s[String($0)] ?? "")" }.joined(separator: " ").replacingOccurrences(of: "\n", with: "⏎")) }
@@ -241,6 +292,7 @@ default:
     _ = send("key:esc"); _ = send("front"); _ = send("clip:Mon\tTue\tWed\tThu\tFri\tSat\tSun\nGym class\tCall Mina\tDentist\tGroceries\tCinema\tFerry\tNothing"); _ = send("key:cmd+v"); _ = send("render:dark,\(out)/table-wide"); _ = send("key:esc")
     _ = send("clipimage"); _ = send("key:cmd+n"); _ = send("key:cmd+v"); _ = send("type:A picture"); _ = send("hover:Before Thursday"); _ = send("press:Pull out"); _ = send("render:light,\(out)/pulled"); _ = send("press:Collapse this note"); _ = send("collapse"); _ = send("render:light,\(out)/pill")
 }
+print("  real mouse movements ignored:", send("state")["ignored"] ?? 0)
 run.terminate(); gone()
 UserDefaults.standard.removePersistentDomain(forName: suite)
 try? FileManager.default.removeItem(at: URL(fileURLWithPath: NSHomeDirectory() + "/Library/Preferences/\(suite).plist"))

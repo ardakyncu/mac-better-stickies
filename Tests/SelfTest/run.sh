@@ -7,7 +7,7 @@ out="${PAD_TEST_OUT:-$(mktemp -d)}"
 grep -hE "error" "$out/build.log" "$out/swiftc.log" && exit 1
 app="$PWD/build/debug/DesktopPad.app"
 one() { perl -e 'alarm 110; exec @ARGV' "$out/selftest" "$app" "$1" "$out" > "$out/$1.log" 2>&1 || echo "$1: not all passed" >> "$out/$1.log"; }
-for g in editing tables themes notes windows saving look pictures; do one $g & done; wait
+for g in editing tables themes notes windows saving sync look pictures; do one $g & done; wait
 [ "$1" = focus ] && one focus
-for g in editing tables themes notes windows saving look pictures focus; do [ -f "$out/$g.log" ] && grep -v "^PASS" "$out/$g.log"; done
+for g in editing tables themes notes windows saving sync look pictures focus; do [ -f "$out/$g.log" ] && grep -v "^PASS" "$out/$g.log"; done
 echo "Logs and pictures: $out"
