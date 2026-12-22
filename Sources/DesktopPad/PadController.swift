@@ -83,6 +83,7 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
         panel.makeKey()
         if focus && !isCollapsed { newNote() }
         app.startToastTimer()
+        app.tried(.open)
     }
 
     func sendToDesktop() {
@@ -96,6 +97,7 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
         panel.releaseKeyboard()
         panel.makeFirstResponder(nil)
         changingPlace = false
+        app.tried(.back)
     }
     func windowDidResignKey(_ notification: Notification) {
         guard !changingPlace, !menuIsOpen else { return }

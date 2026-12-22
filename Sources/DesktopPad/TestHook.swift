@@ -4,7 +4,7 @@ import AppKit
 /// Lets the self-test drive the app through its own event queue, without touching the user's mouse or keyboard.
 /// Only in debug builds, and only when PAD_DIR points the app at a throwaway folder.
 enum TestHook {
-    private static var clock = 0.0, titles: [String] = []
+    private static var clock = 0.0, titles: [String] = [], popped: NSMenu?, stayed = false
     static func install(_ app: AppModel) {
         guard ProcessInfo.processInfo.environment["PAD_DIR"] != nil else { return }
         app.book.now = { Date().addingTimeInterval(clock) }
@@ -22,7 +22,7 @@ enum TestHook {
     }
 
     private static func run(_ command: String, _ arg: String, _ app: AppModel) {
-        let pad = app.pad!, windows = [pad.panel] + app.windows.values.map(\.panel) + (app.appearance.isOpen ? [app.appearance.panel] : []) + (app.shortcutPanel.isOpen ? [app.shortcutPanel.panel] : [])
+        let pad = app.pad!, windows = [pad.panel] + app.windows.values.map(\.panel) + (app.appearance.isOpen ? [app.appearance.panel] : []) + (app.shortcutPanel.isOpen ? [app.shortcutPanel.panel] : []) + (app.intro?.isOpen == true ? [app.intro!.panel] : [])
         switch command {
         case "toggle": pad.toggle()
         case "pick": // The same without showing the menu: "before,title" or "after,title" says when the pad loses the keyboard.
@@ -52,6 +52,19 @@ enum TestHook {
                 field.take(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: f, timestamp: 0, windowNumber: app.shortcutPanel.panel.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(p[0])!)!)
             }
         case "export": app.export(into: URL(fileURLWithPath: arg))
+        case "intro": app.showIntro()
+        case "do": // Runs what the menu under Command-K offers, by its title.
+            let w = active(app), surface = app.windows.values.first { $0.panel === w } as Surface? ?? pad
+            let all = app.commands(in: surface).flatMap { $0 }.flatMap { [$0] + $0.children }
+            if let c = all.first(where: { $0.title == arg }) { c.run() } else { NSLog("no command: %@", arg) }
+        case "panelkey": // Keys for the Appearance or the shortcut window.
+            let w = app.shortcutPanel.isOpen ? app.shortcutPanel.panel : app.appearance.panel
+            arg.split(separator: ",").forEach { key(String($0), w) }
+        case "openmenu": // The real menu under Command-K. It is closed again after a moment.
+            RunLoop.main.add(Timer(timeInterval: 0.4, repeats: false) { _ in stayed = pad.place == .front; popped?.cancelTracking() }, forMode: .common)
+            let seen = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { popped = $0.object as? NSMenu; titles = popped?.items.map(\.title) ?? [] }
+            _ = app.perform(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0, context: nil, characters: "k", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40)!, in: pad)
+            NotificationCenter.default.removeObserver(seen)
         case "sync": app.syncs = arg == "on"
 
         case "front": pad.setCollapsed(false); pad.bringForward(focus: true)
@@ -139,14 +152,15 @@ enum TestHook {
     }
     private static func key(_ name: String, _ w: NSWindow) {
         var flags: NSEvent.ModifierFlags = [], base = name
-        for (word, flag) in [("cmd+", NSEvent.ModifierFlags.command), ("shift+", .shift), ("opt+", .option)] where base.contains(word) { flags.insert(flag); base = base.replacingOccurrences(of: word, with: "") }
+        for (word, flag) in [("cmd+", NSEvent.ModifierFlags.command), ("shift+", .shift), ("opt+", .option), ("ctrl+", .control)] where base.contains(word) { flags.insert(flag); base = base.replacingOccurrences(of: word, with: "") }
         let codes: [String: (String, UInt16)] = ["return": ("\r", 36), "tab": ("\t", 48), "delete": ("\u{7f}", 51), "esc": ("\u{1b}", 53), "fdelete": ("\u{F728}", 117), "up": ("\u{F700}", 126), "down": ("\u{F701}", 125),
-                                               "left": ("\u{F702}", 123), "right": ("\u{F703}", 124), "a": ("a", 0), "b": ("b", 11), "i": ("i", 34), "z": ("z", 6), "v": ("v", 9), "n": ("n", 45), "f": ("f", 3)]
+                                               "left": ("\u{F702}", 123), "right": ("\u{F703}", 124), "a": ("a", 0), "b": ("b", 11), "i": ("i", 34), "z": ("z", 6), "v": ("v", 9), "n": ("n", 45), "f": ("f", 3), "k": ("k", 40), "p": ("p", 35), "o": ("o", 31), "m": ("m", 46), "w": ("w", 13), "l": ("l", 37), "t": ("t", 17), "comma": (",", 43), "tick": ("`", 50), "space": (" ", 49)]
         guard let (text, code) = codes[base] else { return }
         if ["up", "down", "left", "right", "fdelete"].contains(base) { flags.formUnion([.function, .numericPad]) }
         let chars = !flags.contains(.shift) ? text : base == "tab" ? "\u{19}" : text.uppercased()
         let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!
         if w.isKeyWindow { return NSApp.postEvent(event, atStart: false) }
+        if flags.contains(.command), (w as? PadPanel)?.onCommand?(event) == true { return }
         guard flags.contains(.command), base != "return" else { return w.sendEvent(event) }
         let wanted = flags.contains(.shift) ? base.uppercased() : base
         guard let item = NSApp.mainMenu?.items.first?.submenu?.items.first(where: { $0.keyEquivalent == wanted }), let action = item.action else { return }
@@ -155,7 +169,7 @@ enum TestHook {
 
     private static func all(_ v: NSView) -> [NSView] { v.isHidden ? [] : [v] + v.subviews.flatMap(all) }
     private static func find(_ name: String, _ root: NSView) -> NSView? {
-        all(root).first { ($0 is NSButton || $0 is StripView || $0 is GripView || $0 is SearchField) && ($0.accessibilityLabel() == name || ($0 as? WordButton)?.title == name) }
+        all(root).first { ($0 is NSButton || $0 is StripView || $0 is GripView || $0 is SearchField) && ($0.accessibilityLabel() == name || $0 is StripView && $0.accessibilityLabel()?.hasPrefix(name + ":") == true || ($0 as? WordButton)?.title == name) }
     }
     /// The table with the cursor, or the topmost one.
     private static func table(_ app: AppModel) -> TablePart? {
@@ -174,19 +188,24 @@ enum TestHook {
             switch row { case .note: return n.body; case .archived: return "ARCHIVED " + n.body; case .pulledOut: return "OUT " + n.body }
         }
         let grid = table(app), html = Clipboard.board.data(forType: .html).flatMap { NSAttributedString(html: $0, documentAttributes: nil) }
-        return ["shortcut": app.shortcutPanel.text + [app.pad.hotKey.shortcut?.text ?? "none", "\(app.pad.hotKey.isRegistered)", "\(app.shortcutPanel.isOpen)"], "ignored": PadPanel.ignored, "sync": app.sync.status.text, "menu": titles, "cell": grid?.cell.map { "\($0.row),\($0.column)" } ?? "", "tableFrame": grid.map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height] } ?? [], "tableWidth": grid?.gridWidth ?? 0,
+        let surface = app.windows.values.first { $0.panel === active(app) } as Surface? ?? pad, other = app.shortcutPanel.isOpen ? app.shortcutPanel.panel : app.appearance.panel
+        var focus = ""
+        if first is SearchEditor { focus = "search" } else if let text = first as? PadTextView { focus = "\(text.mode)" } else if let row = p.firstResponder as? QuietRow { focus = "row " + (row.accessibilityLabel() ?? "") }
+        let more: [String: Any] = ["voice": Voice.last, "stayed": stayed, "commands": app.commands(in: surface).flatMap { $0 }.map(\.title), "intro": app.intro?.isOpen == true ? app.intro!.text : [], "panelFocus": (other.firstResponder as? NSView)?.accessibilityLabel() ?? ""]
+        let main: [String: Any] = ["shortcut": app.shortcutPanel.text + [app.pad.hotKey.shortcut?.text ?? "none", "\(app.pad.hotKey.isRegistered)", "\(app.shortcutPanel.isOpen)"], "ignored": PadPanel.ignored, "sync": app.sync.status.text, "menu": titles, "cell": grid?.cell.map { "\($0.row),\($0.column)" } ?? "", "tableFrame": grid.map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height] } ?? [], "tableWidth": grid?.gridWidth ?? 0,
                 "totals": grid?.shownTotals ?? [], "editor": grid?.text.map { [$0.frame.height, $0.isHidden ? 0 : 1] } ?? [], "html": html?.string ?? "",
                 "look": "\(Look.theme.name) \(Look.theme.paper ?? "auto") \(Look.theme.font) \(Look.theme.spacing) \(Look.theme.style) \(Look.theme.clear) \(Look.coloursNotes)", "panel": app.appearance.isOpen, "beside": app.appearance.isOpen ? !app.appearance.panel.frame.intersects(f) : true,
                 "colours": pad.list.noteViews.map { $0.tint?.rawValue ?? "" }, "place": pad.place == .front ? "front" : "desktop", "level": p.level.rawValue, "key": p.isKeyWindow, "visible": p.isVisible,
                 "collapsed": pad.isCollapsed, "frame": [f.minX, f.minY, f.width, f.height], "hotKey": pad.hotKey.isRegistered, "window": p.windowNumber,
                 "screen": p.screen?.localizedName ?? "", "rows": Array(list.prefix(60)), "count": list.count, "draft": pad.list.rows.first?.id == draft.id ? draft.body : "none", "scroll": pad.list.scroll.contentView.bounds.minY, "query": pad.query,
-                "focus": first is SearchEditor ? "search" : first is PadTextView ? "\((first as! PadTextView).mode)" : "", "text": first?.string ?? "",
+                "focus": focus, "text": first?.string ?? "",
                 "sel": [first?.selectedRange().location ?? -1, first?.selectedRange().length ?? 0], "footer": (views.compactMap { $0 as? FooterView }.first?.text) ?? "",
                 "pill": (views.compactMap { $0 as? StripView }.first?.pillText) ?? "",
                 "buttons": views.compactMap { $0 is NSButton || $0 is GripView ? $0.accessibilityLabel() ?? "" : nil }, "checks": views.compactMap { ($0 as? CheckBox).map { $0.state == .on } },
                 "clip": Clipboard.board.string(forType: .string) ?? "", "views": pad.list.noteViews.count, "heights": pad.list.noteViews.prefix(20).map { $0.frame.height },
                 "windows": app.windows.values.map { ["title": app.book[$0.id]?.title ?? "", "collapsed": $0.isCollapsed, "key": $0.panel.isKeyWindow, "level": $0.panel.level.rawValue, "onScreen": $0.panel.isVisible,
                                                      "frame": [$0.panel.frame.minX, $0.panel.frame.minY, $0.panel.frame.width, $0.panel.frame.height], "pill": $0.strip.pillText] as [String: Any] }]
+        return more.merging(main) { a, _ in a }
     }
 }
 #endif

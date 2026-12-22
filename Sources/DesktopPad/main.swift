@@ -5,7 +5,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var status: NSStatusItem!
     private let archiveMenu = NSMenu()
     private var syncItem: NSMenuItem!, syncStatus: NSMenuItem!, syncFolder: NSMenuItem!
-    private var padItem: NSMenuItem!, hideItem: NSMenuItem!
+    private var padItem: NSMenuItem!, hideItem: NSMenuItem!, loginItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             exit(1)
         }
         makeStatusItem()
+        if test == nil || ProcessInfo.processInfo.environment["PAD_INTRO"] != nil { app.introduce() }
         // Opening the app from Finder makes it active; give that back straight away.
         DispatchQueue.main.async { if NSApp.isActive { NSApp.deactivate() } }
         #if DEBUG
@@ -50,6 +51,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func find() { app.pad.setCollapsed(false); app.pad.bringForward(focus: false); app.pad.focusSearch() }
     @objc func showAppearance() { app.pad.setCollapsed(false); app.pad.bringForward(focus: false); app.appearance.show() }
     @objc func toggleSync() { app.syncs.toggle() }
+    @objc func toggleLogin() { Login.isOn.toggle() }
+    @objc func showIntro() { app.showIntro() }
     @objc func showSyncFolder() { NSWorkspace.shared.open(app.sync.folder.root) }
     @objc func showShortcut() { app.shortcutPanel.show() }
     @objc func export() { app.chooseExport() }
@@ -81,7 +84,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         syncStatus = NSMenuItem(title: "", action: nil, keyEquivalent: ""); syncStatus.indentationLevel = 1
         syncFolder = item("Show Synced Notes in Finder", #selector(showSyncFolder)); syncFolder.indentationLevel = 1
         [syncItem, syncStatus, syncFolder].forEach(menu.addItem)
+        loginItem = item("Open at Login", #selector(toggleLogin))
+        menu.addItem(loginItem)
         menu.addItem(item("Reset Position", #selector(resetPlace)))
+        menu.addItem(item("Show Introduction", #selector(showIntro)))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit DesktopPad", action: #selector(NSApplication.terminate(_:)), keyEquivalent: ""))
         status.menu = menu
@@ -99,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hideItem.isHidden = !isVisible
         let keys = app.pad.hotKey.shortcut
         padItem.keyEquivalent = keys?.menuKey ?? ""; padItem.keyEquivalentModifierMask = keys?.flags ?? []
+        loginItem.state = Login.isOn ? .on : .off
         syncItem.state = app.syncs ? .on : .off
         syncStatus.isHidden = !app.syncs; syncFolder.isHidden = !app.syncs
         syncStatus.title = app.sync.status.text

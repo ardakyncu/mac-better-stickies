@@ -8,6 +8,7 @@ final class AppModel {
     private(set) var pad: PadController!
     private(set) lazy var appearance = AppearancePanel(app: self)
     private(set) lazy var shortcutPanel = ShortcutPanel(app: self)
+    private(set) var intro: IntroPanel?
     /// True until you type something: then Undo brings back the note, not your last words.
     private(set) var toastIsLatest = false
     private(set) var windows: [String: NoteWindow] = [:]
@@ -78,7 +79,17 @@ final class AppModel {
         for id in out where windows[id] == nil { windows[id] = NoteWindow(id: id, app: self) }
     }
 
-    func noteEdited(_ id: String) { toastIsLatest = false;  pad.refreshPill(); windows[id]?.refreshPill() }
+    // MARK: Introduction
+
+    /// Only the very first time, and never for someone who already has notes.
+    func introduce() { if !defaults.bool(forKey: "introduced"), !book.notes.values.contains(where: { !$0.isBlank }) { showIntro() } }
+    func showIntro() {
+        if intro == nil { intro = IntroPanel(app: self) }
+        intro?.show()
+    }
+    func tried(_ step: IntroPanel.Step) { intro?.did(step) }
+
+    func noteEdited(_ id: String) { toastIsLatest = false; if book[id]?.isBlank == false { tried(.write) };  pad.refreshPill(); windows[id]?.refreshPill() }
 
     // MARK: Shortcut
 
@@ -89,6 +100,7 @@ final class AppModel {
     }
     func setShortcut(_ new: Shortcut?) -> Bool {
         guard pad.hotKey.use(new) else { return false }
+        if intro?.isOpen == true { intro?.refresh() }
         defaults.set(new.flatMap { try? JSONEncoder().encode($0) } ?? Data(), forKey: "shortcut")
         return true
     }
