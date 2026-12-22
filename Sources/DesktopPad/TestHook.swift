@@ -1,0 +1,136 @@
+#if DEBUG
+import AppKit
+
+/// Lets the self-test drive the app through its own event queue, without touching the user's mouse or keyboard.
+/// Only in debug builds, and only when PAD_DIR points the app at a throwaway folder.
+enum TestHook {
+    private static var clock = 0.0
+    static func install(_ app: AppModel) {
+        guard ProcessInfo.processInfo.environment["PAD_DIR"] != nil else { return }
+        app.book.now = { Date().addingTimeInterval(clock) }
+        let folder = app.store.folder
+        Clipboard.board = NSPasteboard(name: .init("local.desktoppad." + folder.lastPathComponent)) // Tests run side by side.
+        if PadPanel.isQuiet { AppModel.toastTime = (1.2, 1) }
+        DistributedNotificationCenter.default().addObserver(forName: .init("local.desktoppad.test." + folder.lastPathComponent), object: nil, queue: .main) { note in
+            let whole = note.object as? String ?? "", cut = whole.firstIndex(of: ":") ?? whole.endIndex
+            let arg = cut < whole.endIndex ? String(whole[whole.index(after: cut)...]) : ""
+            run(String(whole[..<cut]), arg, app)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                try? JSONSerialization.data(withJSONObject: state(app), options: [.sortedKeys]).write(to: folder.appendingPathComponent("state.json"), options: .atomic)
+            }
+        }
+    }
+
+    private static func run(_ command: String, _ arg: String, _ app: AppModel) {
+        let pad = app.pad!, windows = [pad.panel] + app.windows.values.map(\.panel)
+        switch command {
+        case "toggle": pad.toggle()
+        case "front": pad.setCollapsed(false); pad.bringForward(focus: true)
+        case "collapse": pad.setCollapsed(!pad.isCollapsed)
+        case "type": // As the input system delivers it, one character at a time.
+            for c in arg { (active(app).firstResponder as? NSTextView)?.insertText(String(c), replacementRange: NSRange(location: NSNotFound, length: 0)) }
+        case "key": arg.split(separator: ",").forEach { key(String($0), active(app)) }
+        case "clip":
+            Clipboard.board.clearContents()
+            Clipboard.board.setString(arg, forType: .string)
+        case "clipimage":
+            let image = NSImage(size: NSSize(width: 320, height: 120), flipped: false) { NSColor.systemTeal.setFill(); $0.fill(); return true }
+            Clipboard.board.clearContents()
+            Clipboard.board.setData(image.tiffRepresentation!, forType: .tiff)
+        case "press": // A real click on the control with this name.
+            for w in windows { if let v = find(arg, w.contentView!), w.isVisible { return click(v, w) } }
+        case "hover":
+            for w in windows { if let v = note(arg, w.contentView!) { (v.superview as? PadList)?.hover(NSPoint(x: v.frame.midX, y: v.frame.minY + 20)) } }
+        case "click":
+            for w in windows { if let v = note(arg, w.contentView!) { return click(v, w) } }
+        case "grip": // "title,dy" drags a note by its dots.
+            let p = arg.split(separator: ","), dy = Double(p[1])!
+            guard let v = note(String(p[0]), pad.panel.contentView!), let list = v.superview as? PadList else { return }
+            list.hover(NSPoint(x: v.frame.midX, y: v.frame.minY + 20))
+            if let g = find("Drag to move", pad.panel.contentView!) {
+                let a = g.convert(NSPoint(x: g.bounds.midX, y: g.bounds.midY), to: nil)
+                mouse(.leftMouseDown, a, pad.panel)
+                for i in 1...5 { mouse(.leftMouseDragged, NSPoint(x: a.x, y: a.y - dy * Double(i) / 5), pad.panel) }
+                mouse(.leftMouseUp, NSPoint(x: a.x, y: a.y - dy), pad.panel)
+            }
+        case "size": let n = arg.split(separator: ",").compactMap { Double($0) }; pad.panel.setContentSize(NSSize(width: n[0], height: n[1]))
+        case "move": let n = arg.split(separator: ",").compactMap { Double($0) }; pad.panel.setFrameOrigin(NSPoint(x: n[0], y: n[1]))
+        case "screens": NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+        case "days": clock += Double(arg)! * 86_400; app.tidy()
+        case "seed": for i in 0..<Int(arg)! { let n = app.book.add("Seed \(i)\n- [ ] item\nSome **ordinary** words about errands"); if i % 50 != 0 { app.book.archive(n.id) } }; app.refresh()
+        case "add": app.book.add(arg); app.refresh()
+        case "render":
+            let n = arg.split(separator: ",", maxSplits: 1).map(String.init)
+            for (i, w) in windows.enumerated() {
+                w.appearance = NSAppearance(named: n[0] == "dark" ? .darkAqua : .aqua)
+                let v = w.contentView!; v.layoutSubtreeIfNeeded()
+                guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { continue }
+                v.cacheDisplay(in: v.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: n[1] + (i == 0 ? "" : "-\(i)") + ".png"))
+            }
+        default: break
+        }
+    }
+
+    private static func mouse(_ type: NSEvent.EventType, _ at: NSPoint, _ w: NSWindow) {
+        NSApp.postEvent(NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
+    }
+    private static func click(_ v: NSView, _ w: NSWindow) {
+        if PadPanel.isQuiet, let b = v as? NSButton {
+            // Would a click in the middle reach this button? Then press it.
+            let r = b.bounds, hit = w.contentView!.hitTest(w.contentView!.superview!.convert(b.convert(NSPoint(x: r.midX, y: r.midY), to: nil), from: nil))
+            if hit === b { (w as! PadPanel).onMouseDown?(); b.performClick(nil) } else { NSLog("covered: %@ by %@", b.accessibilityLabel() ?? "", String(describing: hit)) }
+            return
+        }
+        let r = v.bounds.intersection(v.visibleRect), p = v.convert(NSPoint(x: r.midX, y: v is NoteView ? (v.isFlipped ? r.minY + 22 : r.maxY - 22) : r.midY), to: nil)
+        mouse(.leftMouseDown, p, w); mouse(.leftMouseUp, p, w)
+    }
+    /// The window being typed in. Quiet tests have no key window.
+    private static func active(_ app: AppModel) -> NSWindow {
+        let all = [app.pad.panel] + app.windows.values.map(\.panel)
+        return all.first { $0.isKeyWindow } ?? all.last { $0.firstResponder is PadTextView } ?? app.pad.panel
+    }
+    private static func key(_ name: String, _ w: NSWindow) {
+        var flags: NSEvent.ModifierFlags = [], base = name
+        for (word, flag) in [("cmd+", NSEvent.ModifierFlags.command), ("shift+", .shift), ("opt+", .option)] where base.contains(word) { flags.insert(flag); base = base.replacingOccurrences(of: word, with: "") }
+        let codes: [String: (String, UInt16)] = ["return": ("\r", 36), "tab": ("\t", 48), "delete": ("\u{7f}", 51), "esc": ("\u{1b}", 53), "fdelete": ("\u{F728}", 117), "up": ("\u{F700}", 126), "down": ("\u{F701}", 125),
+                                               "left": ("\u{F702}", 123), "right": ("\u{F703}", 124), "a": ("a", 0), "b": ("b", 11), "i": ("i", 34), "z": ("z", 6), "v": ("v", 9), "n": ("n", 45), "f": ("f", 3)]
+        guard let (text, code) = codes[base] else { return }
+        if ["up", "down", "left", "right", "fdelete"].contains(base) { flags.formUnion([.function, .numericPad]) }
+        let chars = !flags.contains(.shift) ? text : base == "tab" ? "\u{19}" : text.uppercased()
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!
+        if w.isKeyWindow { return NSApp.postEvent(event, atStart: false) }
+        guard flags.contains(.command), base != "return" else { return w.sendEvent(event) }
+        let wanted = flags.contains(.shift) ? base.uppercased() : base
+        guard let item = NSApp.mainMenu?.items.first?.submenu?.items.first(where: { $0.keyEquivalent == wanted }), let action = item.action else { return }
+        if let target = item.target { _ = target.perform(action, with: nil) } else { w.firstResponder?.tryToPerform(action, with: nil) }
+    }
+
+    private static func all(_ v: NSView) -> [NSView] { v.isHidden ? [] : [v] + v.subviews.flatMap(all) }
+    private static func find(_ name: String, _ root: NSView) -> NSView? {
+        all(root).first { ($0 is NSButton || $0 is StripView || $0 is GripView || $0 is SearchField) && ($0.accessibilityLabel() == name || ($0 as? WordButton)?.title == name) }
+    }
+    private static func note(_ title: String, _ root: NSView) -> NoteView? { all(root).compactMap { $0 as? NoteView }.first { $0.accessibilityLabel()?.hasPrefix(title) == true } }
+
+    private static func state(_ app: AppModel) -> [String: Any] {
+        let pad = app.pad!, p = pad.panel, f = p.frame, views = all(p.contentView!)
+        let first = active(app).firstResponder as? NSTextView
+        let draft = app.book[app.book.draft]!
+        // An empty new note is always there, so it is reported apart from the others.
+        let list: [String] = pad.list.rows.filter { $0.id != draft.id || !draft.isBlank }.map { row in
+            let n = app.book[row.id]!
+            switch row { case .note: return n.body; case .archived: return "ARCHIVED " + n.body; case .pulledOut: return "OUT " + n.body }
+        }
+        return ["place": pad.place == .front ? "front" : "desktop", "level": p.level.rawValue, "key": p.isKeyWindow, "visible": p.isVisible,
+                "collapsed": pad.isCollapsed, "frame": [f.minX, f.minY, f.width, f.height], "hotKey": pad.hotKey.isRegistered, "window": p.windowNumber,
+                "screen": p.screen?.localizedName ?? "", "rows": Array(list.prefix(60)), "count": list.count, "draft": pad.list.rows.first?.id == draft.id ? draft.body : "none", "scroll": pad.list.scroll.contentView.bounds.minY, "query": pad.query,
+                "focus": first is SearchEditor ? "search" : first is PadTextView ? "\((first as! PadTextView).mode)" : "", "text": first?.string ?? "",
+                "sel": [first?.selectedRange().location ?? -1, first?.selectedRange().length ?? 0], "footer": (views.compactMap { $0 as? FooterView }.first?.text) ?? "",
+                "pill": (views.compactMap { $0 as? StripView }.first?.pillText) ?? "",
+                "buttons": views.compactMap { $0 is NSButton || $0 is GripView ? $0.accessibilityLabel() ?? "" : nil }, "checks": views.compactMap { ($0 as? CheckBox).map { $0.state == .on } },
+                "clip": Clipboard.board.string(forType: .string) ?? "", "views": pad.list.noteViews.count, "heights": pad.list.noteViews.prefix(20).map { $0.frame.height },
+                "windows": app.windows.values.map { ["title": app.book[$0.id]?.title ?? "", "collapsed": $0.isCollapsed, "key": $0.panel.isKeyWindow, "level": $0.panel.level.rawValue, "onScreen": $0.panel.isVisible,
+                                                     "frame": [$0.panel.frame.minX, $0.panel.frame.minY, $0.panel.frame.width, $0.panel.frame.height], "pill": $0.strip.pillText] as [String: Any] }]
+    }
+}
+#endif

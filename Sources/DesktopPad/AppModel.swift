@@ -1,0 +1,184 @@
+import AppKit
+
+/// Ties the notes to the windows: actions, messages with Undo, and tidying.
+final class AppModel {
+    struct Toast { var text: String; var undo: (() -> Void)?; var finish: (() -> Void)?; var waitsForPad: Bool }
+
+    let store: DiskStore, book: NoteBook, defaults: UserDefaults
+    private(set) var pad: PadController!
+    private(set) var windows: [String: NoteWindow] = [:]
+    private var histories: [String: NoteHistory] = [:]
+    private(set) var toast: Toast?
+    /// Seconds a message stays: with Undo, and without.
+    static var toastTime = (undo: 8.0, plain: 3.0)
+    private var toastTimer: Timer?, tidyTimer: Timer?
+    /// Shown in the pad until it is solved.
+    private(set) var problem: String? { didSet { pad?.refreshFooter() } }
+    var imageFolder: URL { store.imageFolder }
+    var archiveDays: Int {
+        get { defaults.object(forKey: "archiveDays") as? Int ?? 14 }
+        set { defaults.set(newValue, forKey: "archiveDays"); tidy() }
+    }
+
+    init(folder: URL, defaults: UserDefaults) throws {
+        self.defaults = defaults
+        store = try DiskStore(folder: folder)
+        book = NoteBook(store: store)
+        if let text = store.takeOldPadText() { book.add(text.trimmingCharacters(in: .newlines)) }
+        store.finishOldPadText()
+        for note in book.notes.values where note.isBlank { book.purge(note.id) }
+        book.newDraft()
+        store.removeUnusedImages(keeping: book.imagesInUse)
+        store.onSaveProblem = { [weak self] in self?.problem = $0.map { "Not saved yet: \($0)" } }
+        pad = PadController(app: self)
+        syncWindows()
+        if let file = store.recovered { problem = "The notes file was damaged. It is kept as \(file.lastPathComponent)." }
+        tidy()
+        tidyTimer = .scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.tidy() }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.pad.restorePlace()
+            self?.windows.values.forEach { $0.restorePlace() }
+        }
+    }
+
+    func history(_ id: String) -> NoteHistory {
+        if let h = histories[id] { return h }
+        let h = NoteHistory(); histories[id] = h
+        return h
+    }
+
+    /// Brings every window in line with the notes.
+    func refresh() {
+        syncWindows()
+        pad.reload()
+        windows.values.forEach { $0.reload() }
+    }
+
+    private func syncWindows() {
+        let out = Set(book.pulledOut.map(\.id))
+        for (id, window) in windows where !out.contains(id) { window.panel.orderOut(nil); windows[id] = nil }
+        for id in out where windows[id] == nil { windows[id] = NoteWindow(id: id, app: self) }
+    }
+
+    func noteEdited(_ id: String) { pad.refreshPill(); windows[id]?.refreshPill() }
+
+    // MARK: Actions
+
+    func pin(_ id: String) { keepDraft(id); book.setPinned(id, !(book[id]?.pinned ?? false)); refresh() }
+
+    func archive(_ id: String) {
+        keepDraft(id)
+        guard let old = book[id] else { return }
+        if old.isBlank { return delete(id) }
+        book.archive(id)
+        refresh()
+        say("Moved to the archive", undo: { [weak self] in self?.book.putBack([old]); self?.refresh() })
+    }
+
+    func delete(_ id: String) {
+        keepDraft(id)
+        guard let old = book[id] else { return }
+        book.delete(id)
+        refresh()
+        say("Note deleted", undo: { [weak self] in self?.book.putBack([old]); self?.refresh() },
+            finish: { [weak self] in self?.book.purge(id); self?.histories[id] = nil })
+    }
+
+    func restore(_ id: String) {
+        guard let old = book[id] else { return }
+        book.restore(id)
+        refresh()
+        say("Back on the pad", undo: { [weak self] in self?.book.putBack([old]); self?.refresh() })
+    }
+
+    func pullOut(_ id: String) {
+        keepDraft(id)
+        guard let note = book[id] else { return }
+        book.setWindow(id, NoteWindow.firstPlace(for: note, app: self))
+        refresh()
+    }
+    func returnToPad(_ id: String) { book.setWindow(id, nil); refresh() }
+    func reveal(_ id: String) { windows[id]?.reveal() }
+
+    /// The note being written becomes an ordinary one, and a new empty one takes its place.
+    func keepDraft(_ id: String) {
+        guard id == book.draft else { return }
+        book.newDraft()
+        if book[id] == nil { histories[id] = nil }
+        pad.reload(animated: true)
+    }
+
+    /// An empty note disappears as soon as you leave it.
+    func leftNote(_ id: String) {
+        if id == book.draft {
+            // Nothing written yet: it simply stays, ready for next time.
+            if book[id]?.isBlank == false || histories[id] != nil { keepDraft(id) }
+            return
+        }
+        guard let note = book[id], note.isBlank else { return }
+        let last = histories[id]?.past.last { !$0.body.allSatisfy(\.isWhitespace) }
+        book.purge(id)
+        histories[id] = nil
+        refresh()
+        if let last {
+            say("Empty note removed", undo: { [weak self] in
+                var old = note; old.body = last.body
+                self?.book.putBack([old]); self?.refresh()
+            })
+        }
+    }
+
+    func tidy() {
+        guard pad != nil else { return }
+        let old = book.tidy(after: archiveDays, except: Set([pad.focusedNote].compactMap { $0 }))
+        guard !old.isEmpty else { return }
+        refresh()
+        let text = old.count == 1 ? "1 note" : "\(old.count) notes"
+        say("\(text) untouched for \(archiveDays) days, now archived", undo: { [weak self] in self?.book.putBack(old, touch: true); self?.refresh() }, waitsForPad: true)
+    }
+
+    func keep(_ file: ImageFile) -> String? {
+        let name = "\(UUID().uuidString).\(file.ending)"
+        do { try file.data.write(to: imageFolder.appendingPathComponent(name), options: .atomic); return name } catch { return nil }
+    }
+
+    func copy(_ text: String, _ message: String) {
+        Clipboard.board.clearContents()
+        Clipboard.board.setString(text, forType: .string)
+        say(message)
+    }
+
+    // MARK: Messages
+
+    func say(_ text: String, undo: (() -> Void)? = nil, finish: (() -> Void)? = nil, waitsForPad: Bool = false) {
+        endToast()
+        toast = Toast(text: text, undo: undo, finish: finish, waitsForPad: waitsForPad)
+        if !waitsForPad || pad.place == .front { startToastTimer() }
+        pad.refreshFooter()
+    }
+    /// Messages that appeared while the pad was behind other windows wait until you can see them.
+    func startToastTimer() {
+        guard let toast else { return }
+        toastTimer?.invalidate()
+        toastTimer = .scheduledTimer(withTimeInterval: toast.undo == nil ? Self.toastTime.plain : Self.toastTime.undo, repeats: false) { [weak self] _ in self?.endToast() }
+    }
+    private func endToast() {
+        toastTimer?.invalidate(); toastTimer = nil
+        let old = toast
+        toast = nil
+        old?.finish?()
+        pad.refreshFooter()
+    }
+    var canUndoToast: Bool { toast?.undo != nil }
+    func undoToast() {
+        guard let undo = toast?.undo else { return }
+        toastTimer?.invalidate(); toastTimer = nil; toast = nil
+        undo()
+        pad.refreshFooter()
+    }
+
+    func quit() {
+        endToast()
+        store.flush()
+    }
+}
