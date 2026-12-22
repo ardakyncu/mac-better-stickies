@@ -1,6 +1,6 @@
 import AppKit
 // Drives a debug build of the app through its test hook, with throwaway notes and settings.
-// usage: selftest build/debug/DesktopPad.app focus|editing|tables|themes|notes|windows|saving|sync|extras|look [folder for pictures]
+// usage: selftest build/debug/DesktopPad.app focus|editing|tables|themes|notes|windows|saving|sync|extras|intro|keyboard|voiceover|look [folder for pictures]
 // Every group except "focus" keeps its windows invisible and never takes the keyboard.
 let app = URL(fileURLWithPath: CommandLine.arguments[1]), group = CommandLine.arguments[2]
 /// The sync group runs two copies of the app, as if on two Macs.
@@ -24,7 +24,7 @@ func send(_ c: String) -> [String: Any] {
     let r = ask(c); if r.isEmpty { fails += 1; print("FAIL no reply to", c.prefix(20)); if kill(run.processIdentifier, 0) != 0 { print("FAIL the app is gone"); exit(1) } }; return r }
 func launch(activates: Bool = false) {
     let c = NSWorkspace.OpenConfiguration(); c.activates = activates; c.createsNewApplicationInstance = true; c.addsToRecentItems = false
-    c.environment = ["focus"].contains(group) ? ["PAD_DIR": dir.path] : ["PAD_DIR": dir.path, "PAD_QUIET": "1", "PAD_SYNC": shared.path, "PAD_MAC": dir == firstDir ? "aa" : "bb"]; run = nil
+    c.environment = ["focus"].contains(group) ? ["PAD_DIR": dir.path] : ["PAD_DIR": dir.path, "PAD_QUIET": "1", "PAD_SYNC": shared.path, "PAD_MAC": dir == firstDir ? "aa" : "bb"].merging(group == "intro" ? ["PAD_INTRO": "1"] : [:]) { a, _ in a }; run = nil
     NSWorkspace.shared.openApplication(at: app, configuration: c) { a, e in DispatchQueue.main.async { run = a; if let e { print("launch error", e); exit(1) } } }
     while run == nil { wait(0.05) }
     for _ in 0..<20 { if !ask("state", 8).isEmpty { return } }
@@ -43,6 +43,7 @@ extension Dictionary where Key == String, Value == Any {
     var buttons: [String] { self["buttons"] as? [String] ?? [] }
     var windows: [[String: Any]] { self["windows"] as? [[String: Any]] ?? [] }
     var sel: [Int] { self["sel"] as? [Int] ?? [] }
+    func count(_ k: String) -> Int { self[k] as? Int ?? -1 }
     func str(_ k: String) -> String { self[k] as? String ?? "" }
     func on(_ k: String) -> Bool { self[k] as? Bool ?? false }
 }
@@ -81,6 +82,9 @@ case "focus":
     s = send("menu:"); check("closing the menu without choosing changes nothing", s.str("place") == "front" && s.on("key"))
     s = send("menu:Hide Pad"); check("the menu hides the pad", !s.on("visible") && !s.on("key") && front() == before)
     s = send("menu:Show Pad"); check("and shows it again", (s["menu"] as? [String] ?? []).first == "Show Pad" && !(s["menu"] as? [String] ?? []).contains("Hide Pad") && s.on("visible") && s.on("key") && s.str("place") == "front", s["menu"] ?? "")
+    s = send("openmenu"); check("Command-K opens the real menu, and the pad stays in front", (s["menu"] as? [String] ?? []).contains("Checklist") && s.on("stayed") && s.on("key") && s.str("place") == "front", [s["menu"] ?? "", s.on("stayed"), s.on("key")])
+    _ = send("type:[] real"); s = send("key:cmd+return"); same("Command-Return ticks through the real event queue", s.checks, [true]); s = send("key:cmd+shift+delete"); same("  and Command-Shift-Delete deletes", s.checks, []); s = send("key:cmd+z"); same("  Command-Z brings it back", s.checks, [true])
+    s = send("key:cmd+comma"); check("Command-comma gives Appearance the keyboard, and the pad stays", s.on("panel") && !s.on("key") && s.str("place") == "front"); s = send("panelkey:esc"); wait(0.3); s = send("state"); check("  closing it gives the keyboard back", !s.on("panel") && s.str("place") == "front" && s.on("key"), [s.on("panel"), s.str("place"), s.on("key")])
     _ = send("menu:Hide Pad"); s = send("toggle"); check("the shortcut also brings back a hidden pad", s.on("visible") && s.on("key")); _ = send("key:esc")
 
 case "editing":
@@ -279,16 +283,18 @@ case "sync":
     try? FileManager.default.removeItem(at: shared)
 
 case "extras":
+    /// Sends a command and waits for the message it leads to, which only shows for a second.
+    let message = { (c: String) -> [String: Any] in _ = send("state"); var r = send(c); for _ in 0..<30 where r.str("footer").isEmpty { r = send("state") }; return r }
     launch(); let place = dir.appendingPathComponent("out"); try! FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
     let files = { ((try? FileManager.default.subpathsOfDirectory(atPath: place.path)) ?? []).sorted() }
     for t in ["## Trip\n- [ ] passport", "trip", "Weekend costs\n| Item | Cost |\n|---|---|\n| Hotel | 132 |", "Old idea"] { _ = send("add:" + t) }
     _ = send("clipimage"); _ = send("front"); _ = send("key:cmd+v"); _ = send("type:A picture"); _ = send("key:esc")
     _ = send("hover:Old idea"); _ = send("press:More"); _ = send("press:Archive"); wait(1.5)
-    _ = send("export:" + place.path); wait(0.7); s = send("state"); same("export says how many", s.str("footer"), "5 notes exported")
+    s = message("export:" + place.path); same("export says how many", s.str("footer"), "5 notes exported")
     let first = files(), top = first.first ?? ""; same("  one readable file per note, archived ones apart", first.filter { $0.hasSuffix(".md") }.map { String($0.dropFirst(top.count + 1)) }, ["A picture.md", "Archive/Old idea.md", "Trip.md", "Weekend costs.md", "trip 2.md"].sorted())
     same("  with the picture", first.filter { $0.hasSuffix(".png") }.count, 1)
     _ = send("export:" + place.path); wait(0.7); same("a second export writes over nothing", files().count, 2 * first.count)
-    _ = send("export:/System"); wait(0.7); s = send("state"); same("a place that is not allowed is reported", s.str("footer"), "The notes could not be exported")
+    s = message("export:/System"); same("a place that is not allowed is reported", s.str("footer"), "The notes could not be exported")
 
     let keys = { (s: [String: Any]) in s["shortcut"] as? [String] ?? [] }
     s = send("shortcut:show"); same("the window shows the shortcut, which rests meanwhile", [keys(s)[0], keys(s)[3]], ["⌃⌥N", "false"]); let out = CommandLine.arguments[3]; _ = send("render:light,\(out)/shortcut"); _ = send("render:dark,\(out)/shortcut-dark")
@@ -298,6 +304,68 @@ case "extras":
     crash(); launch(); s = send("state"); same("it survives a force quit", Array(keys(s).suffix(3)), ["⌃⇧F6", "true", "false"])
     _ = send("shortcut:show"); s = send("press:No shortcut"); same("none", keys(s)[2], "none"); _ = send("shortcut:hide"); crash(); launch(); s = send("state"); same("  stays none", Array(keys(s).suffix(3)), ["none", "false", "false"])
     _ = send("shortcut:show"); _ = send("press:Back to ⌃⌥N"); s = send("shortcut:hide"); same("back to the first one", Array(keys(s).suffix(3)), ["⌃⌥N", "true", "false"])
+
+case "intro":
+    let shown = { (s: [String: Any]) in s["intro"] as? [String] ?? [] }, line = { (s: [String: Any], i: Int) in shown(s).indices.contains(i) ? shown(s)[i] : "" }, start = ["Three things to try", "Press ⌃⌥N", "Write something", "Press Esc"], out = CommandLine.arguments[3]
+    launch(); s = send("state"); same("the first start shows three things to try", shown(s), start); check("  and leaves the pad on the desktop", s.str("place") == "desktop"); _ = send("render:light,\(out)/intro"); _ = send("render:dark,\(out)/intro-dark")
+    crash(); launch(); s = send("state"); same("it comes back when it was not finished", shown(s), start)
+    s = send("toggle"); same("opening the pad ticks the first", line(s, 1), "✓ Press ⌃⌥N"); s = send("type:a"); same("writing ticks the second", line(s, 2), "✓ Write something"); _ = send("render:light,\(out)/intro-half")
+    s = send("key:esc"); same("Esc ticks the last", shown(s), ["You know the pad now", "✓ Press ⌃⌥N", "✓ Write something", "✓ Press Esc"]); _ = send("render:light,\(out)/intro-done"); s = send("press:Done"); same("Done closes it", shown(s), [])
+    crash(); launch(); s = send("state"); same("it does not come back", shown(s), []); s = send("pick:after,Show Introduction"); same("the menu shows it again", shown(s), start)
+    s = send("press:Open at login"); s = send("press:Skip"); same("Skip closes it", shown(s), []); _ = send("shortcut:show"); _ = send("press:No shortcut"); _ = send("shortcut:hide"); s = send("intro"); same("without a shortcut it says to click", line(s, 1), "Click the pad")
+
+case "keyboard":
+    let menu = { (s: [String: Any]) in s["commands"] as? [String] ?? [] }
+    launch(); for t in ["third", "second\n- [ ] milk\n- [x] eggs", "first"] { _ = send("add:" + t) }
+    s = send("front"); same("an empty new note offers what it can start with", menu(s), ["Checklist", "Table", "Code", "Pad"])
+    s = send("key:down"); same("a note offers everything its icons do", menu(s), ["Pin to Top", "Move Down", "Pull Out", "Checklist", "Table", "Code", "Edit as Markdown", "Archive", "Delete", "Pad"])
+    s = send("key:cmd+ctrl+down"); same("move down", s.rows.map { String($0.prefix(5)) }, ["secon", "first", "third"]); same("  VoiceOver says where it is", s.str("voice"), "2 of 3"); same("  the cursor stays in it", s.str("text"), "first")
+    s = send("key:cmd+ctrl+down"); s = send("key:cmd+ctrl+down"); same("  not past the end", s.rows.last ?? "", "first"); s = send("key:cmd+ctrl+up"); s = send("key:cmd+ctrl+up"); same("move up", s.rows[0], "first")
+    s = send("key:down,down"); same("no box on the first line", menu(s).contains("Tick"), false); s = send("key:down"); check("a box can be ticked", menu(s).first == "Tick", menu(s)); s = send("key:cmd+return"); same("  with Command-Return", s.checks, [true, true]); same("  which is said", s.str("voice"), "Ticked"); s = send("key:cmd+return"); same("  and unticked", s.checks, [false, true])
+    s = send("key:cmd+p"); check("pin", s.rows[0].hasPrefix("second") && menu(s).contains("Unpin"), s.rows); s = send("key:cmd+p"); check("unpin", menu(s).contains("Pin to Top"))
+    _ = send("key:cmd+n"); s = send("key:down"); let top = s.rows[0]; s = send("key:cmd+ctrl+a"); same("archive: gone from the pad", s.rows.contains(top), false); check("  the cursor is in the next note, and Undo is offered aloud", s.str("focus") == "note" && s.str("text") != "" && s.str("voice") == "Moved to the archive. Command Z brings it back.", [s.str("text"), s.str("voice")])
+    s = send("key:cmd+z"); same("  Command-Z brings it back", s.rows[0], top)
+    _ = send("key:cmd+n"); s = send("key:down"); s = send("key:cmd+shift+delete"); same("delete", s.count("count"), 2); _ = send("type:x"); s = send("key:cmd+z"); same("  after typing, Command-Z takes back the typing", s.count("count"), 2); wait(1.5)
+    _ = send("key:cmd+n"); _ = send("key:down"); s = send("key:cmd+ctrl+a"); wait(1.5); _ = send("key:cmd+n"); _ = send("key:down"); s = send("key:cmd+ctrl+a"); same("no notes left", s.count("count"), 0); wait(1.5)
+    s = send("key:cmd+shift+a"); check("the archive opens with its first note selected", s.str("focus").hasPrefix("row ") && s.str("voice") == "Archive, 2 notes", [s.str("focus"), s.str("voice")]); _ = send("render:light,\(CommandLine.arguments[3])/keyboard-archive")
+    let one = s.str("focus"); s = send("key:down"); check("arrows go through it", s.str("focus").hasPrefix("row ") && s.str("focus") != one); s = send("key:up"); same("  and back", s.str("focus"), one); s = send("key:up"); same("  up to the search line", s.str("focus"), "search")
+    s = send("key:down"); s = send("key:return"); same("Return restores", s.rows.count, 1); check("  and selects the next one", s.str("focus").hasPrefix("row ")); s = send("key:delete"); check("Delete deletes, then the search line has the cursor", s.rows.isEmpty && s.str("focus") == "search", s.str("focus")); s = send("key:cmd+shift+a"); same("back to the notes", [s.count("count"), s.str("focus") == "note" ? 1 : 0], [1, 1])
+    _ = send("add:Costs\n| Item | Cost |\n|---|---|\n| Tea | 3 |"); _ = send("key:cmd+n"); _ = send("key:down"); s = send("key:down"); s = send("key:down"); same("in a table", s.str("focus"), "cell"); check("  it has its own menu", menu(s).contains("This Table"), menu(s))
+    s = send("do:Add Row"); check("  add a row", s.rows[0].hasSuffix("| Tea | 3 |\n|  |  |") || s.rows[0].components(separatedBy: "\n").count == 5, s.rows[0]); s = send("do:Average"); check("  average", (s["totals"] as? [String] ?? []).first == "Average", s["totals"] ?? ""); s = send("do:Delete Table"); same("  delete the table", s.rows[0].contains("|"), false)
+    s = send("key:cmd+o"); same("pull out", s.windows.count, 1); check("  the menu is now for that window", menu(s).contains("Return to the Pad"), menu(s)); s = send("key:cmd+w"); same("  Command-W returns it", s.windows.count, 0)
+    _ = send("front"); _ = send("key:down"); _ = send("key:cmd+o"); s = send("key:cmd+tick"); check("next window goes to the pad", s.str("focus") == "note" && s.str("draft") == "" && s.str("text") == ""); s = send("key:cmd+tick"); check("  and back to the note", menu(s).contains("Return to the Pad")); _ = send("key:cmd+w"); _ = send("front")
+    s = send("key:cmd+comma"); check("Command-comma opens Appearance", s.on("panel") && s["panelFocus"] as? String == "Plain", s["panelFocus"] ?? ""); s = send("panelkey:right"); s = send("panelkey:space"); check("  arrows and Space choose a theme", !s.str("look").hasPrefix("Plain"), [s.str("look"), s.str("panelFocus")])
+    var seen: Set<String> = []; for _ in 0..<40 { s = send("panelkey:tab"); seen.insert(s.str("panelFocus")) }
+    check("  Tab reaches everything", ["Close", "Back to default", "Plain", "Paper colour", "Transparency", "Other font", "Colour for each note: On"].allSatisfy(seen.contains) && seen.count >= 20, seen.sorted()); s = send("panelkey:esc"); same("  Esc closes only the panel", [s.on("panel"), s.str("place") == "front"], [false, true])
+    _ = send("shortcut:show"); seen = []; for _ in 0..<4 { s = send("panelkey:tab"); seen.insert(s.str("panelFocus")) }; check("Tab reaches the buttons of the shortcut window", seen.isSuperset(of: ["No shortcut", "Close"]), seen); s = send("panelkey:esc"); _ = send("shortcut:hide")
+    s = send("key:cmd+m"); same("collapse", s.on("collapsed"), true); s = send("key:cmd+m"); same("  and open", s.on("collapsed"), false); s = send("key:cmd+w"); same("Command-W sends the pad back", s.str("place"), "desktop")
+
+case "voiceover":
+    // Reads the app from outside, the way VoiceOver does.
+    guard AXIsProcessTrusted() else { print("NOT RUN voiceover: this terminal may not read other apps (System Settings, Privacy & Security, Accessibility)"); fails += 1; break }
+    func get(_ e: AXUIElement, _ k: String) -> Any? { var v: CFTypeRef?; return AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success ? v : nil }
+    func kids(_ e: AXUIElement) -> [AXUIElement] { get(e, "AXChildren") as? [AXUIElement] ?? [] }
+    func line(_ e: AXUIElement) -> String { [get(e, "AXRole") as? String ?? "?", get(e, "AXDescription") as? String ?? get(e, "AXTitle") as? String ?? "", (get(e, "AXValue")).map { "\($0)" } ?? ""].joined(separator: "|") }
+    func tree(_ e: AXUIElement) -> [(AXUIElement, String)] { let l = line(e); return [(e, l)] + (l.hasPrefix("AXScrollBar") ? [] : kids(e).flatMap(tree)) } // macOS handles the parts of a scroll bar itself.
+    func actions(_ e: AXUIElement) -> [String] { var a: CFArray?; AXUIElementCopyActionNames(e, &a); return (a as? [String] ?? []).map { $0.hasPrefix("Name:") ? String($0.dropFirst(5).prefix { $0 != "\n" }) : $0 } }
+    launch(); for t in ["Old", "Trip\n- [ ] passport\n- [x] tickets\n- bag", "Costs\n| Item | Cost |\n|---|---|\n| Tea | 3 |\n| Cake | 4 |"] { _ = send("add:" + t) }
+    _ = send("clipimage"); _ = send("front"); _ = send("key:cmd+v"); _ = send("type:Photo"); s = send("key:esc"); wait(1.3)
+    let me = AXUIElementCreateApplication(run.processIdentifier); func all() -> [(AXUIElement, String)] { (get(me, "AXWindows") as? [AXUIElement] ?? []).flatMap(tree) }
+    var t = all(), text = t.map(\.1); func has(_ n: String, _ l: String) { check(n, text.contains(l), text.contains(l) ? "" : text.joined(separator: "\n   ")) }
+    let named = text.filter { ["AXButton", "AXCheckBox", "AXTextField", "AXTextArea", "AXImage", "AXGroup", "AXList", "AXTable"].contains($0.components(separatedBy: "|")[0]) }
+    check("everything has a name", !named.isEmpty && named.allSatisfy { !$0.components(separatedBy: "|")[1].isEmpty }, named.filter { $0.components(separatedBy: "|")[1].isEmpty })
+    let order = text.filter { $0.hasPrefix("AXGroup|") }.map { $0.components(separatedBy: "|")[1] }; same("notes are read from top to bottom", order.filter { ["Photo", "Costs", "Trip"].contains($0) }, ["Photo", "Costs", "Trip"])
+    has("the list", "AXList|Notes|"); has("a box and its state", "AXCheckBox|tickets|1"); has("  not ticked", "AXCheckBox|passport|0"); has("list signs are read as what you see", "AXTextArea|Note text|Trip\n☐     passport\n☑     tickets\n• bag"); has("an image", "AXImage|Image|")
+    has("a table cell with its column", "AXCell|Cost|4"); has("  and the total", "AXCell|Cost|7"); has("  and the names", "AXCell|Column name 1|Item"); has("the strip", "AXButton|Collapse the pad|")
+    let trip = t.first { $0.1.hasPrefix("AXGroup|Trip") }!.0; check("a note offers its actions", ["Pin to Top", "Move Up", "Pull Out", "Archive", "Delete"].allSatisfy(actions(trip).contains), actions(trip))
+    let cell = t.first { $0.1 == "AXCell|Cost|4" }!.0; AXUIElementPerformAction(cell, "AXPress" as CFString); s = send("state"); same("pressing a cell puts the cursor in it", s.str("cell"), "2,1"); t = all(); text = t.map(\.1); has("  where you can write", "AXTextArea|Cost, row 2|4")
+    let box = t.first { $0.1 == "AXCheckBox|passport|0" }!.0; AXUIElementPerformAction(box, "AXPress" as CFString); s = send("state"); same("pressing a box ticks it", s.checks, [true, true])
+    let last = all().first { $0.1.hasPrefix("AXGroup|Old") }!.0; var raw: CFArray?; AXUIElementCopyActionNames(last, &raw)
+    if let name = (raw as? [String])?.first(where: { $0.hasPrefix("Name:Archive") }) { AXUIElementPerformAction(last, name as CFString) }
+    s = send("state"); check("the Archive action works", s.str("footer") == "Moved to the archive" && !s.rows.contains("Old"), s.str("footer"))
+    _ = send("key:esc"); _ = send("front"); s = send("key:cmd+shift+a"); t = all(); text = t.map(\.1); check("an archived note", text.contains { $0.hasPrefix("AXGroup|Old|Archived") }, text); let old = t.first { $0.1.hasPrefix("AXGroup|Old") }?.0; check("  offers Restore and Delete", old.map { ["Restore", "Delete"].allSatisfy(actions($0).contains) } ?? false)
+    s = send("key:cmd+comma"); t = all(); text = t.map(\.1); has("the theme in use", "AXButton|Plain|on"); _ = send("panelkey:esc"); _ = send("intro"); t = all(); text = t.map(\.1); check("the introduction can be read", text.contains { $0.contains("Press ⌃⌥N. The pad comes to the front") } && text.contains("AXCheckBox|Open at login|0"), text)
+    s = send("collapse"); t = all(); text = t.map(\.1); check("the pill says what it is", text.contains { $0.hasPrefix("AXButton|Open the pad: ") }, text)
 
 case "try": // selftest <app> try <keys to print> <command> <command> ...
     launch(); for c in CommandLine.arguments[4...] { s = send(c); print("[\(c)]", CommandLine.arguments[3].split(separator: ",").map { "\($0)=\(s[String($0)] ?? "")" }.joined(separator: " ").replacingOccurrences(of: "\n", with: "⏎")) }
