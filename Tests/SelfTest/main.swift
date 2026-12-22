@@ -1,6 +1,6 @@
 import AppKit
 // Drives a debug build of the app through its test hook, with throwaway notes and settings.
-// usage: selftest build/debug/DesktopPad.app focus|editing|tables|notes|windows|saving|look [folder for pictures]
+// usage: selftest build/debug/DesktopPad.app focus|editing|tables|themes|notes|windows|saving|look [folder for pictures]
 // Every group except "focus" keeps its windows invisible and never takes the keyboard.
 let app = URL(fileURLWithPath: CommandLine.arguments[1]), group = CommandLine.arguments[2]
 let dir = FileManager.default.temporaryDirectory.appendingPathComponent("selftest-\(group)-\(getpid())")
@@ -137,6 +137,31 @@ case "tables":
     _ = send("hover:Plan"); _ = send("press:More"); s = send("press:Markdown"); check("Markdown source shows the table as text", s.str("text").contains("|:---|---:|") && s.str("focus") == "source"); _ = send("press:Done")
     let wide = (1...9).map { "Column number \($0)" }.joined(separator: "\t"); _ = send("key:cmd+n"); _ = send("clip:" + wide + "\n" + wide); s = send("key:cmd+v"); let inside = (s["tableFrame"] as? [Double])?[2] ?? 0; check("a wide table scrolls inside the note", (s["tableWidth"] as? Double ?? 0) > inside && inside < 360, "\(s["tableWidth"] ?? 0) in \(inside)")
     let long = "Name\tValue\n" + (1...1000).map { "Row \($0)\t\($0),5" }.joined(separator: "\n"); _ = send("key:cmd+n"); _ = send("clip:" + long); var t = Date(); s = send("key:cmd+v"); print("  pasting 1,000 rows:", String(format: "%.2f s", Date().timeIntervalSince(t))); same("  total", (s["totals"] as? [String])?.last ?? "", "501000,0"); t = Date(); s = send("type:1234567890"); print("  typing 10 characters there:", String(format: "%.2f s, of which 0.12 is the test's own wait", Date().timeIntervalSince(t)))
+
+case "themes":
+    launch(); _ = send("add:Second note"); _ = send("add:First note"); _ = send("front"); s = send("type:Being written"); let h = s["heights"] as? [Double] ?? []
+    same("starts plain", s.str("look"), "Plain auto system normal plain 0.0 false"); s = send("press:Appearance"); check("the icon opens the panel", s.on("panel") && s.on("beside") && s.str("place") == "front", s.buttons)
+    same("  the cursor stays in the note", [s.str("focus"), s.str("text")], ["note", "Being written"])
+    s = send("press:Sticky"); same("a theme applies at once", s.str("look"), "Sticky #ffe45c rounded normal plain 0.0 false"); _ = send("type:, still"); s = send("press:Ink"); same("  while writing", s.str("text"), "Being written, still"); check("  roomier text makes notes taller", (s["heights"] as? [Double] ?? []).last ?? 0 > h.last ?? 99, s["heights"] ?? "")
+    s = send("press:Font: Mono"); s = send("press:Text size and spacing: Compact"); s = send("press:Notes: Cards"); same("every setting can be changed", s.str("look"), "Ink #141416 mono compact cards 0.0 false"); _ = send("look:paper=#336699"); s = send("look:clear=1"); s = send("look:font=Georgia"); same("  own paper, transparency and font", s.str("look"), "Ink #336699 Georgia compact cards 1.0 false")
+    crash(); launch(); s = send("state"); same("the look survives a force quit", s.str("look"), "Ink #336699 Georgia compact cards 1.0 false")
+    _ = send("front"); _ = send("press:Appearance"); s = send("key:esc"); check("Esc closes the panel first", !s.on("panel") && s.str("place") == "front"); s = send("key:esc"); same("  then sends the pad back", s.str("place"), "desktop"); _ = send("front"); _ = send("press:Appearance"); s = send("toggle"); check("the shortcut closes both", !s.on("panel") && s.str("place") == "desktop"); _ = send("front"); _ = send("press:Appearance"); s = send("collapse"); check("collapsing closes the panel", !s.on("panel")); _ = send("collapse")
+    _ = send("front"); _ = send("hover:First note"); s = send("press:More"); check("no colours while they are off", !s.buttons.contains("Rose")); _ = send("press:Appearance"); s = send("press:Colour for each note: On"); _ = send("press:Close"); s = send("press:Rose"); check("a note gets a colour", (s["colours"] as? [String] ?? []).contains("rose"), s["colours"] ?? "")
+    same("  saved", db("select body from notes where colour = 'rose'"), "First note"); _ = send("hover:First note"); _ = send("press:Pull out"); crash(); launch(); s = send("state"); same("  kept when pulled out", [s.windows.count, Int(db("select count(*) from notes where colour = 'rose'")) ?? 0], [1, 1]); _ = send("press:Return to the pad"); s = send("state"); check("  and back on the pad", (s["colours"] as? [String] ?? []).contains("rose"))
+    _ = send("front"); _ = send("press:Appearance"); s = send("press:Back to default"); same("back to default", s.str("look"), "Plain auto system normal plain 0.0 false"); check("  colours are hidden, not lost", !(s["colours"] as? [String] ?? []).contains("rose") && db("select count(*) from notes where colour = 'rose'") == "1")
+    same("no note changed", s.rows.sorted(), ["Being written, still", "First note", "Second note"])
+
+case "pictures":
+    launch(); let out = CommandLine.arguments[3]
+    for t in ["Router settings are at `192.168.1.1`", "## Trip\nTrain at **14:00**, *window seat*. See [the site](https://example.com)\n- passport\n> Bring cash", "Weekend costs\n| Item | Cost |\n| --- | --- |\n| Train | 48 |\n| Hotel | 132 |", "Before Thursday\n- [x] Passport photos\n- [ ] Reply to Mina about the lease\n- [ ] Order printer ink"] { _ = send("add:" + t) }
+    _ = send("size:360,700"); _ = send("hover:Before Thursday"); _ = send("press:Pin to top"); _ = send("front")
+    for name in ["Plain", "Sticky", "Blueprint", "Ink", "Rose", "Moss"] { _ = send("look:theme=" + name); _ = send("render:light,\(out)/theme-\(name)") }
+    for name in ["Plain", "Blueprint", "Ink"] { _ = send("look:theme=" + name); _ = send("front"); _ = send("render:light,\(out)/hint-\(name)-a"); _ = send("type:New note"); _ = send("render:light,\(out)/hint-\(name)-b"); _ = send("key:cmd+a"); _ = send("key:delete") }
+    _ = send("look:theme=Plain"); _ = send("press:Appearance"); _ = send("press:Colour for each note: On"); _ = send("render:light,\(out)/panel"); _ = send("render:dark,\(out)/panel-dark"); _ = send("press:Close")
+    for (t, c) in [("Before Thursday", "Yellow"), ("Weekend costs", "Plum"), ("Trip", "Sky")] { _ = send("hover:" + t); _ = send("press:More"); _ = send("press:" + c) }
+    _ = send("hover:Trip"); _ = send("press:More"); _ = send("render:light,\(out)/colours"); _ = send("hover:Weekend costs"); _ = send("press:Pull out"); _ = send("render:dark,\(out)/colours-dark")
+    // Clicking into text must not move it. The same words are drawn by two different systems.
+    _ = send("look:theme=Plain"); for font in ["system", "serif", "rounded", "mono", "Georgia"] { _ = send("look:font=" + font); _ = send("cell:0,0"); _ = send("render:light,\(out)/cell-\(font)-c"); _ = send("cell:1,0"); _ = send("render:light,\(out)/cell-\(font)-a"); _ = send("cell:2,1"); _ = send("render:light,\(out)/cell-\(font)-b") }
 
 case "notes":
     launch(); _ = send("front"); _ = send("type:first"); s = send("key:cmd+n"); same("Command-N finishes the note and starts a new one", [s.rows.joined(), s.str("draft"), s.str("focus")], ["first", "", "note"])
