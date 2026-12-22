@@ -4,6 +4,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var app: AppModel!
     var status: NSStatusItem!
     private let archiveMenu = NSMenu()
+    private var padItem: NSMenuItem!, hideItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
@@ -37,7 +38,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ notification: Notification) { app?.quit() }
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
-    @objc func togglePad() { app.pad.toggle() }
+    @objc func bringPad() { app.pad.setCollapsed(false); app.pad.bringForward(focus: true) }
+    @objc func sendPadBack() { app.pad.sendToDesktop() }
+    @objc func hidePad() { app.pad.hide() }
     @objc func newNote() { app.pad.setCollapsed(false); app.pad.bringForward(focus: false); app.pad.newNote() }
     @objc func find() { app.pad.setCollapsed(false); app.pad.bringForward(focus: false); app.pad.focusSearch() }
     @objc func showAppearance() { app.pad.setCollapsed(false); app.pad.bringForward(focus: false); app.appearance.show() }
@@ -48,7 +51,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         status.button?.image = NSImage(systemSymbolName: "note.text", accessibilityDescription: "Pad")
         let menu = NSMenu()
-        menu.addItem(item("Show or Hide Pad", #selector(togglePad), "n", [.control, .option]))
+        menu.delegate = self
+        padItem = item("Bring Pad to Front", #selector(bringPad), "n", [.control, .option])
+        hideItem = item("Hide Pad", #selector(hidePad))
+        menu.addItem(padItem); menu.addItem(hideItem)
         if !app.pad.hotKey.isRegistered { menu.addItem(NSMenuItem(title: "⌃⌥N is used by another app", action: nil, keyEquivalent: "")) }
         menu.addItem(item("New Note", #selector(newNote)))
         menu.addItem(item("Appearance…", #selector(showAppearance)))
@@ -66,7 +72,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(NSMenuItem(title: "Quit DesktopPad", action: #selector(NSApplication.terminate(_:)), keyEquivalent: ""))
         status.menu = menu
     }
-    func menuNeedsUpdate(_ menu: NSMenu) { for i in menu.items { i.state = i.tag == app.archiveDays ? .on : .off } }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === archiveMenu { for i in menu.items { i.state = i.tag == app.archiveDays ? .on : .off } }
+    }
+    func menuWillOpen(_ menu: NSMenu) {
+        guard menu === status.menu else { return }
+        app.pad.menuOpened()
+        // Each item says what it will do now.
+        let isFront = app.pad.place == .front && !app.pad.isCollapsed, isVisible = app.pad.panel.isVisible
+        padItem.title = !isVisible ? "Show Pad" : isFront ? "Send Pad to Desktop" : "Bring Pad to Front"
+        padItem.action = isFront && isVisible ? #selector(sendPadBack) : #selector(bringPad)
+        hideItem.isHidden = !isVisible
+    }
+    func menuDidClose(_ menu: NSMenu) { if menu === status.menu { app.pad.menuClosed() } }
 
     private func item(_ title: String, _ action: Selector, _ key: String = "", _ mods: NSEvent.ModifierFlags = .command) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: key)

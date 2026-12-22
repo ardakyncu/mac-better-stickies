@@ -13,7 +13,7 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
     private var look: IconButton!
     private let hint = label(), footer = FooterView()
     private(set) var query = "", showsArchive = false
-    private var changingPlace = false, lastFocused: String?
+    private var changingPlace = false, menuIsOpen = false, leftFront: Date?, lastFocused: String?
 
     /// Just above the desktop icons, and below every ordinary window.
     static let desktopLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
@@ -48,6 +48,24 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
         }
     }
 
+    /// Takes the pad off the screen until it is asked for again. Notes in their own windows stay.
+    func hide() { sendToDesktop(); panel.orderOut(nil) }
+
+    /// The menu in the menu bar takes the keyboard. The pad stays where it is until that menu is done.
+    func menuOpened() {
+        menuIsOpen = true
+        // Depending on the order of things, the pad may have been sent back a moment ago because of this very click.
+        if let left = leftFront, Date().timeIntervalSince(left) < 0.4, place == .desktop { applyPlace(.front); panel.orderFrontRegardless() }
+    }
+    func menuClosed() {
+        menuIsOpen = false; leftFront = nil
+        // Runs after the chosen menu item.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self, !self.menuIsOpen, self.place == .front, self.panel.isVisible, !PadPanel.isQuiet, !self.panel.isKeyWindow else { return }
+            if self.app.appearance.isOpen { self.keyboardLeft() } else { self.panel.makeKey() }
+        }
+    }
+
     private func applyPlace(_ new: Place) {
         place = new
         panel.allowsKey = new == .front
@@ -78,7 +96,8 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
         changingPlace = false
     }
     func windowDidResignKey(_ notification: Notification) {
-        guard !changingPlace else { return }
+        guard !changingPlace, !menuIsOpen else { return }
+        if place == .front { leftFront = Date() }
         // The colour picker may have the keyboard. Which window has it is only known a moment later.
         if app.appearance.isOpen { DispatchQueue.main.async { [weak self] in self?.keyboardLeft() } } else { sendToDesktop() }
     }
