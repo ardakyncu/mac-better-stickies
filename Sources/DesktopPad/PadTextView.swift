@@ -10,6 +10,7 @@ protocol PadTextOwner: AnyObject {
     func textLeave(_ view: PadTextView, up: Bool)
     func textEmptyBackspace(_ view: PadTextView)
     func textPaste(image file: ImageFile, _ view: PadTextView)
+    func textPaste(table: Table, _ view: PadTextView)
     func textEscape()
     func textUndo(redo: Bool)
     func canUndo(redo: Bool) -> Bool
@@ -17,7 +18,12 @@ protocol PadTextOwner: AnyObject {
 
 /// The text view used for every piece of text in a note.
 final class PadTextView: NSTextView {
-    enum Mode { case note, source, code }
+    enum Mode { case note, source, code, cell }
+    /// Keys that move between the cells of a table.
+    enum Step { case up, down, left, right, tab, backTab, enter, emptyBackspace, leave }
+    /// For cells: answer false when the cursor should leave the table.
+    var onStep: ((Step) -> Bool)?
+    var onPasteTable: ((Table) -> Void)?
     weak var owner: PadTextOwner?
     var mode = Mode.note
 
@@ -68,7 +74,13 @@ final class PadTextView: NSTextView {
 
     // MARK: Keys
 
+    /// Moves within the table, or out of it.
+    private func go(_ step: Step) {
+        if onStep?(step) != true, step != .backTab { owner?.textLeave(self, up: step == .up || step == .left) }
+    }
+
     override func insertNewline(_ sender: Any?) {
+        if mode == .cell { return go(NSApp.currentEvent?.modifierFlags.contains(.command) == true ? .leave : .enter) }
         if owner?.textReturn(self) == true { return }
         guard mode == .note, selectedRange().length == 0 else { return super.insertNewline(sender) }
         let line = lineRange(at: caret)
@@ -81,6 +93,7 @@ final class PadTextView: NSTextView {
     }
 
     override func insertTab(_ sender: Any?) {
+        if mode == .cell { return go(.tab) }
         if mode == .code { return replace(selectedRange(), "  ") }
         let line = lineRange(at: caret)
         if mode == .note, Markdown.prefix(of: ns.substring(with: line)) != nil {
@@ -90,6 +103,7 @@ final class PadTextView: NSTextView {
     }
 
     override func insertBacktab(_ sender: Any?) {
+        if mode == .cell { return go(.backTab) }
         let line = lineRange(at: caret), spaces = ns.substring(with: line).prefix(2).prefix { $0 == " " }.count
         guard mode != .source, spaces > 0 else { return }
         let at = selectedRange()
@@ -98,6 +112,7 @@ final class PadTextView: NSTextView {
 
     override func deleteBackward(_ sender: Any?) {
         if selectedRange().length == 0 {
+            if ns.length == 0, mode == .cell, onStep?(.emptyBackspace) == true { return }
             if ns.length == 0 { owner?.textEmptyBackspace(self); return }
             if stripPrefix() { return }
         }
@@ -128,15 +143,18 @@ final class PadTextView: NSTextView {
         super.deleteForward(sender)
     }
 
-    private func move(_ up: Bool, _ step: () -> Void) {
+    private func move(_ up: Bool, _ key: Step, _ step: () -> Void) {
         let before = selectedRange()
+        // In a cell with one line, Up and Down go straight to the next row.
+        if mode == .cell, key == .up || key == .down, frame.height < 1.5 * Look.line { return go(key) }
         step()
+        if mode == .cell { if before.length == 0, selectedRange() == before { go(key) }; return }
         if before.length == 0, selectedRange() == before { owner?.textLeave(self, up: up) }
     }
-    override func moveUp(_ sender: Any?) { move(true) { super.moveUp(sender) } }
-    override func moveDown(_ sender: Any?) { move(false) { super.moveDown(sender) } }
-    override func moveLeft(_ sender: Any?) { move(true) { super.moveLeft(sender) } }
-    override func moveRight(_ sender: Any?) { move(false) { super.moveRight(sender) } }
+    override func moveUp(_ sender: Any?) { move(true, .up) { super.moveUp(sender) } }
+    override func moveDown(_ sender: Any?) { move(false, .down) { super.moveDown(sender) } }
+    override func moveLeft(_ sender: Any?) { move(true, .left) { super.moveLeft(sender) } }
+    override func moveRight(_ sender: Any?) { move(false, .right) { super.moveRight(sender) } }
     override func cancelOperation(_ sender: Any?) { owner?.textEscape() }
 
     @objc func toggleBold(_ sender: Any?) { wrap("**") }
@@ -174,8 +192,11 @@ final class PadTextView: NSTextView {
     override func pasteAsPlainText(_ sender: Any?) { insert(from: Clipboard.board) }
     private func insert(from board: NSPasteboard) {
         if mode == .note, let file = ImageFile(board) { owner?.textPaste(image: file, self); return }
+        if mode == .note, let table = Table(board) { owner?.textPaste(table: table, self); return }
+        if mode == .cell, let table = Table(board) { onPasteTable?(table); return }
         guard var text = board.string(forType: .string) else { return }
         text = PadTextView.clean(text)
+        if mode == .cell { text = Table.oneLine(text.trimmingCharacters(in: .newlines)) }
         replace(selectedRange(), mode == .note ? Markdown.tidyChecks(text) : text)
     }
     static func clean(_ text: String) -> String {

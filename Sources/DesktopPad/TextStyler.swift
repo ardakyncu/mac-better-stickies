@@ -42,16 +42,40 @@ enum TextStyler {
             if let mark = styleLine(storage, text.substring(with: line), line, full, isActive) { marks.append(mark) }
             at = next
         }
+        highlight(terms, in: storage)
+        return marks
+    }
+
+    private static func highlight(_ terms: [String], in s: NSMutableAttributedString) {
+        let text = s.string as NSString
         for term in terms {
             var from = 0
             while from < text.length {
                 let r = text.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], range: NSRange(location: from, length: text.length - from))
                 guard r.length > 0 else { break }
-                storage.addAttribute(.backgroundColor, value: Look.match, range: r)
+                s.addAttribute(.backgroundColor, value: Look.match, range: r)
                 from = NSMaxRange(r)
             }
         }
-        return marks
+    }
+
+    // MARK: Table cells
+
+    /// Where a link in a drawn cell leads. The usual link attribute would change its colour.
+    static let cellLink = NSAttributedString.Key("cellLink")
+
+    static func cellBase(header: Bool, align: NSTextAlignment) -> [NSAttributedString.Key: Any] {
+        let p = paragraph().mutableCopy() as! NSMutableParagraphStyle
+        p.alignment = align
+        return [.font: header ? NSFont.systemFont(ofSize: Look.size, weight: .semibold) : NSFont.monospacedDigitSystemFont(ofSize: Look.size, weight: .regular), .foregroundColor: Look.text, .paragraphStyle: p]
+    }
+    /// A cell has bold, links and so on, but no lists or headings.
+    static func styleCell(_ s: NSMutableAttributedString, header: Bool, align: NSTextAlignment, active: Bool, terms: [String]) {
+        s.beginEditing()
+        s.setAttributes(cellBase(header: header, align: align), range: NSRange(location: 0, length: s.length))
+        styleSpans(s, s.string, at: 0, active, link: cellLink)
+        highlight(terms, in: s)
+        s.endEditing()
     }
 
     private static func styleLine(_ s: NSTextStorage, _ line: String, _ range: NSRange, _ full: NSRange, _ active: Bool) -> Mark? {
@@ -88,11 +112,16 @@ enum TextStyler {
             if p.isHidden { s.addAttributes(hidden, range: prefix) }
             if faded { s.addAttribute(.foregroundColor, value: Look.ink(0.66), range: NSRange(location: NSMaxRange(prefix), length: range.length - p.length)) }
         } else if line.hasPrefix("|") {
-            // Real tables come next. Until then a fixed-width font keeps the columns readable.
+            // The start of a table. It becomes a real one after Return.
             s.addAttribute(.font, value: Look.mono, range: range)
         }
+        styleSpans(s, line, at: range.location, active, link: .link)
+        return mark
+    }
+
+    private static func styleSpans(_ s: NSMutableAttributedString, _ line: String, at start: Int, _ active: Bool, link: NSAttributedString.Key) {
         for span in Markdown.spans(line) {
-            let shift = { (r: NSRange) in NSRange(location: r.location + range.location, length: r.length) }
+            let shift = { (r: NSRange) in NSRange(location: r.location + start, length: r.length) }
             let content = shift(span.content)
             switch span.kind {
             case .bold: addTrait(.boldFontMask, s, content)
@@ -102,14 +131,13 @@ enum TextStyler {
             case .link(let target):
                 s.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: content)
                 // While a line is being edited, a click places the cursor instead of opening the link.
-                if !active, let url = Markdown.safeURL(target) { s.addAttribute(.link, value: url, range: content) }
+                if !active, let url = Markdown.safeURL(target) { s.addAttribute(link, value: url, range: content) }
             }
             for m in span.marks { s.addAttributes(active ? [.foregroundColor: Look.ink(0.4)] : hidden, range: shift(m)) }
         }
-        return mark
     }
 
-    private static func addTrait(_ trait: NSFontTraitMask, _ s: NSTextStorage, _ range: NSRange) {
+    private static func addTrait(_ trait: NSFontTraitMask, _ s: NSMutableAttributedString, _ range: NSRange) {
         s.enumerateAttribute(.font, in: range) { font, r, _ in
             if let font = font as? NSFont, font.pointSize > 1 { s.addAttribute(.font, value: NSFontManager.shared.convert(font, toHaveTrait: trait), range: r) }
         }

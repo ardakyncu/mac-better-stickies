@@ -61,7 +61,7 @@ final class NoteWindow: Surface, NoteHost {
 
     override var pill: (title: String, detail: String) {
         guard let note = app.book[id] else { return ("Note", "") }
-        return (note.title, note.progress.map { "\($0.done) of \($0.total)" } ?? "")
+        return (note.title, note.progress.map { "\($0.done) of \($0.total)" } ?? note.tableTotal ?? "")
     }
     override func layoutContent() {
         close?.isHidden = isCollapsed

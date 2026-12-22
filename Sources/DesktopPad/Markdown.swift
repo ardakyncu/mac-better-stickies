@@ -5,13 +5,15 @@ enum Segment: Equatable {
     case text(String)
     case code(language: String, String)
     case image(alt: String, file: String)
+    /// Kept exactly as written until the table is edited.
+    case table(String)
 }
 
 enum Markdown {
     // MARK: Splitting a note into parts and back
 
     static func split(_ body: String) -> [Segment] {
-        guard body.contains("```") || body.contains("](images/") else { return [.text(body)] }
+        guard body.contains("```") || body.contains("](images/") || body.contains("|") else { return [.text(body)] }
         let lines = body.components(separatedBy: "\n")
         var out: [Segment] = [], text: [String] = [], i = 0
         func flush() { if !text.isEmpty { out.append(.text(text.joined(separator: "\n"))); text = [] } }
@@ -24,6 +26,10 @@ enum Markdown {
                 flush()
                 out.append(image)
                 i += 1
+            } else if let length = Table.length(lines, at: i) {
+                flush()
+                out.append(.table(lines[i..<(i + length)].joined(separator: "\n")))
+                i += length
             } else {
                 text.append(lines[i])
                 i += 1
@@ -35,9 +41,17 @@ enum Markdown {
 
     static func join(_ segments: [Segment]) -> String { segments.map(source).joined(separator: "\n") }
 
+    /// Leaves a blank line between a table and the text after it.
+    static func spaced(_ segments: [Segment]) -> [Segment] {
+        segments.enumerated().map { i, segment in
+            guard case .table(let source) = segment, i + 1 < segments.count, !source.hasSuffix("\n") else { return segment }
+            return .table(source + "\n")
+        }
+    }
+
     static func source(_ segment: Segment) -> String {
         switch segment {
-        case .text(let text): return text
+        case .text(let text), .table(let text): return text
         case .image(let alt, let file): return "![\(alt)](images/\(file))"
         case .code(let language, let code):
             // A fence longer than any inside the code keeps code that contains fences in one piece.
@@ -184,6 +198,11 @@ enum Markdown {
     static func plain(_ line: String) -> String {
         var text = line
         if let p = prefix(of: text), p.isHidden { text = (text as NSString).substring(from: p.length) } else if let h = heading(text) { text = (text as NSString).substring(from: h.length) }
+        return unmarked(text)
+    }
+
+    /// Without the marks for bold, links and so on. Table cells have no other formatting.
+    static func unmarked(_ text: String) -> String {
         let s = NSMutableString(string: text)
         for r in spans(text).flatMap(\.marks).sorted(by: { $0.location > $1.location }) { s.deleteCharacters(in: r) }
         return (s as String).trimmingCharacters(in: .whitespaces)

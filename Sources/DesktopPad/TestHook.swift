@@ -33,6 +33,19 @@ enum TestHook {
         case "clip":
             Clipboard.board.clearContents()
             Clipboard.board.setString(arg, forType: .string)
+        case "clipsheet": // Cells as a spreadsheet copies them.
+            Clipboard.board.clearContents()
+            Clipboard.board.setString(arg, forType: .string)
+            Clipboard.board.setString("<html><body><table><tr><td>x</td></tr></table></body></html>", forType: .html)
+        case "cell": // "row,column" clicks a cell of the first table.
+            let n = arg.split(separator: ",").compactMap { Int($0) }
+            if let t = table(app), let w = t.window {
+                let r = t.frame(of: .init(row: n[0], column: n[1])), p = NSPoint(x: r.maxX - 3, y: r.midY)
+                guard let hit = w.contentView!.hitTest(w.contentView!.superview!.convert(t.convert(p, to: nil), from: nil)), hit.isDescendant(of: t) else { return NSLog("covered cell") }
+                mouse(.leftMouseDown, t.convert(p, to: nil), w); mouse(.leftMouseUp, t.convert(p, to: nil), w)
+            }
+        case "summary": if let t = table(app), let kind = Table.Summary(rawValue: arg) { t.setSummary(kind) }
+        case "overtable": if let t = table(app) { t.mouseEntered(with: NSEvent()) }
         case "clipimage":
             let image = NSImage(size: NSSize(width: 320, height: 120), flipped: false) { NSColor.systemTeal.setFill(); $0.fill(); return true }
             Clipboard.board.clearContents()
@@ -110,6 +123,11 @@ enum TestHook {
     private static func find(_ name: String, _ root: NSView) -> NSView? {
         all(root).first { ($0 is NSButton || $0 is StripView || $0 is GripView || $0 is SearchField) && ($0.accessibilityLabel() == name || ($0 as? WordButton)?.title == name) }
     }
+    /// The table with the cursor, or the topmost one.
+    private static func table(_ app: AppModel) -> TablePart? {
+        let found = (app.windows.values.map(\.panel) + [app.pad.panel]).flatMap { all($0.contentView!).compactMap { $0 as? TablePart } }
+        return found.first { $0.cell != nil } ?? found.max { $0.convert($0.bounds, to: nil).maxY < $1.convert($1.bounds, to: nil).maxY }
+    }
     private static func note(_ title: String, _ root: NSView) -> NoteView? { all(root).compactMap { $0 as? NoteView }.first { $0.accessibilityLabel()?.hasPrefix(title) == true } }
 
     private static func state(_ app: AppModel) -> [String: Any] {
@@ -121,7 +139,10 @@ enum TestHook {
             let n = app.book[row.id]!
             switch row { case .note: return n.body; case .archived: return "ARCHIVED " + n.body; case .pulledOut: return "OUT " + n.body }
         }
-        return ["place": pad.place == .front ? "front" : "desktop", "level": p.level.rawValue, "key": p.isKeyWindow, "visible": p.isVisible,
+        let grid = table(app), html = Clipboard.board.data(forType: .html).flatMap { NSAttributedString(html: $0, documentAttributes: nil) }
+        return ["cell": grid?.cell.map { "\($0.row),\($0.column)" } ?? "", "tableFrame": grid.map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height] } ?? [], "tableWidth": grid?.gridWidth ?? 0,
+                "totals": grid?.shownTotals ?? [], "editor": grid?.text.map { [$0.frame.height, $0.isHidden ? 0 : 1] } ?? [], "html": html?.string ?? "",
+                "place": pad.place == .front ? "front" : "desktop", "level": p.level.rawValue, "key": p.isKeyWindow, "visible": p.isVisible,
                 "collapsed": pad.isCollapsed, "frame": [f.minX, f.minY, f.width, f.height], "hotKey": pad.hotKey.isRegistered, "window": p.windowNumber,
                 "screen": p.screen?.localizedName ?? "", "rows": Array(list.prefix(60)), "count": list.count, "draft": pad.list.rows.first?.id == draft.id ? draft.body : "none", "scroll": pad.list.scroll.contentView.bounds.minY, "query": pad.query,
                 "focus": first is SearchEditor ? "search" : first is PadTextView ? "\((first as! PadTextView).mode)" : "", "text": first?.string ?? "",

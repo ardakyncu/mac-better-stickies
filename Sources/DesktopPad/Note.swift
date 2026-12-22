@@ -32,6 +32,7 @@ struct Note: Equatable {
         Markdown.split(body).contains { segment in
             switch segment {
             case .image: return true
+            case .table(let source): return Table(source: source)?.isBlank == false
             case .text(let text), .code(_, let text): return text.split(whereSeparator: \.isNewline).contains { !Markdown.plain(String($0)).isEmpty }
             }
         }
@@ -46,9 +47,20 @@ struct Note: Equatable {
                     if !plain.isEmpty { return String(plain.prefix(80)) }
                 }
             case .image: continue
+            case .table(let source):
+                let names = (Table(source: source)?.rows[0] ?? []).map(Markdown.unmarked).filter { !$0.isEmpty }
+                if !names.isEmpty { return String(names.joined(separator: ", ").prefix(80)) }
             }
         }
-        return isBlank ? "New note" : "Image"
+        return isBlank ? "New note" : body.contains("](images/") ? "Image" : body.contains("|") ? "Table" : "Note"
+    }
+
+    /// The last number on the last line of a table, for the pill.
+    var tableTotal: String? {
+        for case .table(let source) in Markdown.split(body) {
+            if let table = Table(source: source), let last = (0..<table.columns).reversed().lazy.compactMap({ table.summaryText($0) }).first { return last }
+        }
+        return nil
     }
 
     /// Checklist progress, or nil when there is no checklist.
@@ -82,7 +94,7 @@ final class NoteBook {
     subscript(id: String) -> Note? { notes[id] }
 
     private func set(_ note: Note, save: Bool = true) {
-        if notes[note.id]?.body != note.body { keys[note.id] = Array(Self.fold(note.body).utf8) }
+        if notes[note.id]?.body != note.body { keys[note.id] = Array(Self.fold(Self.searchable(note.body)).utf8) }
         notes[note.id] = note
         if save { store.save(note) }
     }
@@ -103,6 +115,11 @@ final class NoteBook {
     }
 
     /// Lower case, without accents, and with the Turkish dotless i treated as i.
+    /// The words of a note, without the lines and dashes that draw its tables.
+    static func searchable(_ body: String) -> String {
+        guard body.contains("|") else { return body }
+        return Markdown.split(body).map { if case .table(let source) = $0, let table = Table(source: source) { return table.rows.map { $0.joined(separator: "\n") }.joined(separator: "\n") } else { return Markdown.source($0) } }.joined(separator: "\n")
+    }
     static func fold(_ text: String) -> String {
         text.replacingOccurrences(of: "ı", with: "i")
             .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)

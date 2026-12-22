@@ -12,7 +12,7 @@ protocol NoteHost: AnyObject {
 
 /// Undo steps for one note. They outlive its view, so scrolling or searching does not lose them.
 final class NoteHistory {
-    struct Step { var body: String; var part: Int; var range: NSRange }
+    struct Step { var body: String; var part: Int; var range: NSRange; var cell: TablePart.Cell? }
     private(set) var past: [Step] = [], future: [Step] = []
     private var lastKind = "", lastTime = Date.distantPast
 
@@ -179,7 +179,7 @@ final class CheckBox: DrawnButton {
 }
 
 /// Scrolls sideways only, so the pad still scrolls when the pointer is over code.
-private final class SidewaysScrollView: NSScrollView {
+final class SidewaysScrollView: NSScrollView {
     override var scrollerStyle: NSScroller.Style { get { .overlay } set { super.scrollerStyle = .overlay } }
     override func scrollWheel(with event: NSEvent) {
         if abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) { super.scrollWheel(with: event) } else { nextResponder?.scrollWheel(with: event) }
@@ -292,6 +292,8 @@ final class NoteView: NSView, PadTextOwner {
     private var app: AppModel { host.app }
     var showsRule = false { didSet { needsDisplay = true } }
     private static let foldedHeight: CGFloat = 242
+    /// Extra room on both sides, so that outlines and table cells are not cut off.
+    private static let room: CGFloat = 8
     /// The new note keeps the same height while it is empty, so opening the pad moves nothing.
     private static let draftHeight: CGFloat = 76
     private var isDraft: Bool { app.book.draft == id }
@@ -332,6 +334,7 @@ final class NoteView: NSView, PadTextOwner {
             parts = Markdown.split(body).map { segment in
                 switch segment {
                 case .text(let text): return TextPart(text, source: false, owner: self)
+                case .table(let source): return makeTable(source) ?? TextPart(source, source: false, owner: self)
                 case .code(let language, let code): return CodePart(language: language, code, owner: self) { [weak self] in self?.app.copy($0, "Code copied") }
                 case .image(let alt, let file): return ImagePart(alt: alt, file: file, folder: app.imageFolder) { [weak self] in self?.remove($0) }
                 }
@@ -353,7 +356,19 @@ final class NoteView: NSView, PadTextOwner {
         refreshPlaceholder(); refreshTerms(); needsDisplay = true
     }
     private func refreshPlaceholder() { if parts.count == 1 { (parts[0] as? TextPart)?.placeholder = isDraft ? "New note" : "Note" } }
-    private func refreshTerms() { for case let part as TextPart in parts { part.terms = host.searchTerms } }
+    private func refreshTerms() { 
+        for part in parts { (part as? TextPart)?.terms = host.searchTerms; (part as? TablePart)?.terms = host.searchTerms }
+    }
+
+    private func makeTable(_ source: String) -> TablePart? {
+        guard let part = TablePart(source, owner: self) else { return nil }
+        part.willChange = { [weak self] in self?.remember() }
+        part.didChange = { [weak self] in self?.save() }
+        part.onResize = { [weak self] in self.map { $0.host.noteChangedHeight($0) } }
+        part.onCopy = { [weak self] in $0.copy(to: Clipboard.board); self?.app.say("Table copied") }
+        part.onDelete = { [weak self, weak part] in if let part { self?.remove(part) } }
+        return part
+    }
 
     private func save() {
         app.book.edit(id, body: body)
@@ -363,14 +378,14 @@ final class NoteView: NSView, PadTextOwner {
 
     /// Swaps the parts for new ones, as one undo step, and puts the cursor somewhere useful.
     private func rebuild(_ segments: [Segment], focus part: Int, at location: Int) {
-        load(Markdown.join(segments))
+        load(Markdown.join(Markdown.spaced(segments)))
         save()
         focus(part: part, at: location)
     }
     private func remember(_ kind: String = "other") { app.history(id).record(step, kind: kind) }
     private var step: NoteHistory.Step {
         let i = focusedPart ?? parts.lastIndex { $0.text != nil } ?? 0
-        return .init(body: body, part: i, range: parts.indices.contains(i) ? parts[i].text?.selectedRange() ?? NSRange() : NSRange())
+        return .init(body: body, part: i, range: parts.indices.contains(i) ? parts[i].text?.selectedRange() ?? NSRange() : NSRange(), cell: (parts.indices.contains(i) ? parts[i] as? TablePart : nil)?.cell)
     }
 
     // MARK: Focus
@@ -381,8 +396,11 @@ final class NoteView: NSView, PadTextOwner {
         }
         focus(part: i, at: atEnd ? .max : 0)
     }
-    private func focus(part: Int, at location: Int) {
+    private func focus(part: Int, at location: Int, cell: TablePart.Cell? = nil) {
         guard parts.indices.contains(part), let text = parts[part].text else { return }
+        if let table = parts[part] as? TablePart {
+            return table.open(cell ?? .init(row: location == 0 ? 0 : table.table.rows.count - 1, column: 0))
+        }
         window?.makeFirstResponder(text)
         text.setSelectedRange(NSRange(location: min(location, text.ns.length), length: 0))
         host.noteChangedHeight(self)
@@ -390,7 +408,7 @@ final class NoteView: NSView, PadTextOwner {
     }
     /// Called whenever the keyboard focus moves anywhere in the window.
     func focusMoved() {
-        for case let part as TextPart in parts { part.cursorMoved() }
+        for part in parts { (part as? TextPart)?.cursorMoved(); (part as? TablePart)?.focusChanged() }
         if isDraft { needsDisplay = true }
     }
 
@@ -413,11 +431,13 @@ final class NoteView: NSView, PadTextOwner {
         rebuild(list, focus: list.count - 1, at: .max)
     }
 
-    func addCode() {
+    func addTable() { insertBlock(.table(Table.empty().source)) }
+    func addCode() { insertBlock(.code(language: "", "")) }
+    private func insertBlock(_ block: Segment) {
         remember()
         var list = parts.map(\.segment), at = (focusedPart ?? list.count - 1) + 1
         if at > 0, list[at - 1] == .text("") { list.remove(at: at - 1); at -= 1 }
-        list.insert(.code(language: "", ""), at: at)
+        list.insert(block, at: at)
         rebuild(list, focus: at, at: 0)
     }
 
@@ -429,13 +449,23 @@ final class NoteView: NSView, PadTextOwner {
         focus()
     }
 
-    private func remove(_ part: ImagePart) {
-        remember()
-        var list = parts.map(\.segment)
+    private func remove(_ part: PartView) {
         guard let i = parts.firstIndex(where: { $0 === part }) else { return }
+        remember()
+        remove(at: i, cursorAbove: false)
+    }
+    private func remove(at i: Int, cursorAbove: Bool) {
+        var list = parts.map(\.segment)
         list.remove(at: i)
         if list.isEmpty { list = [.text("")] }
+        if i > 0, i < list.count, case .text(let above) = list[i - 1], case .text(let below) = list[i] {
+            // The text above and below becomes one piece.
+            list.replaceSubrange((i - 1)...i, with: [.text(above + "\n" + below)])
+            return rebuild(list, focus: i - 1, at: above.utf16.count + (cursorAbove ? 0 : 1))
+        }
+        if cursorAbove, let before = list[..<i].lastIndex(where: { if case .image = $0 { return false } else { return true } }) { return rebuild(list, focus: before, at: .max) }
         rebuild(list, focus: min(i, list.count - 1), at: 0)
+        if focusedPart == nil { focus() }
     }
 
     // MARK: Text events
@@ -444,7 +474,9 @@ final class NoteView: NSView, PadTextOwner {
         guard !loading else { return }
         editing = true
         let kind = (text ?? "").isEmpty ? (range.length == 1 ? "delete" : "other") : (text!.count == 1 && range.length == 0 && text != "\n" ? "type" : "other")
-        remember(kind)
+        lastTyped = text?.count == 1 && text != "\n"
+        // Typing in the next cell is a new step.
+        remember(parts.first { $0.text === view }.flatMap { ($0 as? TablePart)?.cell }.map { "\(kind) \($0)" } ?? kind)
     }
 
     func textDidEdit(_ view: PadTextView) {
@@ -454,15 +486,22 @@ final class NoteView: NSView, PadTextOwner {
             part.restyle()
             if !isSource, !view.hasMarkedText() {
                 let new = Markdown.split(view.string)
-                if new.count != 1 || new[0] != .text(view.string) {
+                if new.count != 1 || new[0] != .text(view.string), !isTypingDashes(view, new) {
                     app.book.edit(id, body: body)
                     // The view is still handling the key, so swap it out right after.
                     let caret = view.caret
                     return DispatchQueue.main.async { [weak self] in self?.resplit(i, new, caret) }
                 }
             }
-        } else { (parts[i] as? CodePart)?.restyle() }
+        } else if let table = parts[i] as? TablePart { table.edited() } else { (parts[i] as? CodePart)?.restyle() }
         save()
+    }
+    private var lastTyped = false
+    /// While the dashes under a table's names are still being typed, the text stays text.
+    private func isTypingDashes(_ view: PadTextView, _ new: [Segment]) -> Bool {
+        guard lastTyped, view.caret == NSMaxRange(view.lineRange(at: view.caret)) else { return false }
+        let last = view.ns.substring(with: view.lineRange(at: view.caret))
+        return new.contains { if case .table(let source) = $0 { return source.components(separatedBy: "\n").count == 2 && source.hasSuffix("\n" + last) } else { return false } }
     }
 
     /// Text turned into several parts, for example after pasting code.
@@ -495,15 +534,19 @@ final class NoteView: NSView, PadTextOwner {
         if view.mode == .code, NSApp.currentEvent?.modifierFlags.contains(.command) == true { textLeave(view, up: false); return true }
         guard view.mode == .note, view.selectedRange().length == 0 else { return false }
         let line = view.lineRange(at: view.caret)
-        guard view.caret == NSMaxRange(line), let fence = Markdown.fence(view.ns.substring(with: line)), fence.ticks == "```" else { return false }
+        guard view.caret == NSMaxRange(line) else { return false }
+        let typed = view.ns.substring(with: line), block: Segment
+        if let fence = Markdown.fence(typed), fence.ticks == "```" { block = .code(language: fence.language, "") }
+        else if typed.hasPrefix("|"), typed.count > 2, let names = Table.cells(typed), names.count > 1 || typed.hasSuffix("|"), !Table.isBlank(names) { block = .table(Table.empty(names: names, rows: 1).source) }
+        else { return false }
         remember()
         var new: [Segment] = []
         if line.location > 0 { new.append(.text(view.ns.substring(to: line.location - 1))) }
-        new.append(.code(language: fence.language, ""))
+        new.append(block)
         if NSMaxRange(line) < view.ns.length { new.append(.text(view.ns.substring(from: NSMaxRange(line) + 1))) }
         var list = parts.map(\.segment)
         list.replaceSubrange(i...i, with: new)
-        DispatchQueue.main.async { [weak self] in self?.rebuild(list, focus: i + (line.location > 0 ? 1 : 0), at: 0) }
+        DispatchQueue.main.async { [weak self] in self?.rebuild(list, focus: i + (line.location > 0 ? 1 : 0), at: { if case .table = block { return .max } else { return 0 } }()) }
         return true
     }
 
@@ -511,40 +554,48 @@ final class NoteView: NSView, PadTextOwner {
         guard let i = parts.firstIndex(where: { $0.text === view }) else { return }
         let next = up ? parts[..<i].lastIndex { $0.text != nil } : parts[(i + 1)...].firstIndex { $0.text != nil }
         if let next { return focus(part: next, at: up ? .max : 0) }
-        if !up, view.mode == .code || i < parts.count - 1 {
-            // There is always a way to write below code or an image.
-            remember()
-            return rebuild(parts.map(\.segment) + [.text("")], focus: parts.count, at: 0)
-        }
+        if !up, view.mode == .code || view.mode == .cell || i < parts.count - 1 { return addTextBelow() }
         host.noteLeave(self, up: up)
+    }
+
+    /// There is always a way to write below code, a table or an image.
+    private func addTextBelow() {
+        remember()
+        rebuild(parts.map(\.segment) + [.text("")], focus: parts.count, at: 0)
     }
 
     func textEmptyBackspace(_ view: PadTextView) {
         guard let i = parts.firstIndex(where: { $0.text === view }) else { return }
         if parts.count == 1 {
-            if view.mode == .code { remember(); DispatchQueue.main.async { [weak self] in self?.rebuild([.text("")], focus: 0, at: 0) } }
+            if view.mode == .code || view.mode == .cell { remember(); DispatchQueue.main.async { [weak self] in self?.rebuild([.text("")], focus: 0, at: 0) } }
             return
         }
         remember()
-        var list = parts.map(\.segment)
-        list.remove(at: i)
-        let before = parts[..<i].lastIndex { $0.text != nil }
-        DispatchQueue.main.async { [weak self] in self?.rebuild(list, focus: before ?? 0, at: before == nil ? 0 : .max) }
+        DispatchQueue.main.async { [weak self] in self?.remove(at: i, cursorAbove: true) }
     }
 
     func textPaste(image file: ImageFile, _ view: PadTextView) {
         guard let i = parts.firstIndex(where: { $0.text === view }) else { return }
         guard let name = app.keep(file) else { return app.say("The image could not be saved") }
+        insert([.image(alt: "", file: name)], at: i, view, focusBelow: true)
+    }
+    func textPaste(table: Table, _ view: PadTextView) {
+        guard let i = parts.firstIndex(where: { $0.text === view }) else { return }
+        insert([.table(table.source)], at: i, view, focusBelow: false)
+    }
+    /// Splits the text at the cursor and puts a block in between.
+    private func insert(_ block: [Segment], at i: Int, _ view: PadTextView, focusBelow: Bool) {
         remember()
         let r = view.selectedRange()
         var before = view.ns.substring(to: r.location), after = view.ns.substring(from: NSMaxRange(r)), new: [Segment] = []
         if before.hasSuffix("\n") { before.removeLast() }
         if after.hasPrefix("\n") { after.removeFirst() }
         if !before.isEmpty { new.append(.text(before)) }
-        new.append(.image(alt: "", file: name)); new.append(.text(after))
+        new += block
+        if focusBelow || !after.isEmpty { new.append(.text(after)) }
         var list = parts.map(\.segment)
         list.replaceSubrange(i...i, with: new)
-        rebuild(list, focus: i + new.count - 1, at: 0)
+        if focusBelow { rebuild(list, focus: i + new.count - 1, at: 0) } else { rebuild(list, focus: i + (before.isEmpty ? 0 : 1), at: .max) }
     }
 
     func textEscape() { host.escape() }
@@ -553,7 +604,7 @@ final class NoteView: NSView, PadTextOwner {
         guard let back = app.history(id).step(redo: redo, current: step) else { if !redo { app.undoToast() }; return }
         load(back.body)
         save()
-        focus(part: back.part, at: NSMaxRange(back.range))
+        focus(part: back.part, at: NSMaxRange(back.range), cell: back.cell)
         if parts.indices.contains(back.part), let text = parts[back.part].text, NSMaxRange(back.range) <= text.ns.length { text.setSelectedRange(back.range) }
     }
 
@@ -570,19 +621,20 @@ final class NoteView: NSView, PadTextOwner {
         var y: CGFloat = 0
         for (i, part) in parts.enumerated() {
             if i > 0 { y += 6 }
-            let w = inner - (i == 0 && pinned && part is TextPart ? 18 : 0), h = part.height(for: w)
-            part.frame = NSRect(x: 3, y: y, width: w, height: h)
+            let w = inner - (i == 0 && pinned && (part is TextPart || part is TablePart) ? 18 : 0), h = part.height(for: part is TablePart ? w + 2 * TablePart.padding : w)
+            // The words in a table line up with the text above, so its cells reach a little further out.
+            let out = part is TablePart ? TablePart.padding : 0
+            part.frame = NSRect(x: Self.room - out, y: y, width: w + 2 * out, height: h)
             y += h
         }
         if !sourceBar.isEmpty {
-            for (i, b) in sourceBar.enumerated() { b.frame = NSRect(x: 3 + CGFloat(i) * 32, y: y + 6, width: 28, height: 26) }
+            for (i, b) in sourceBar.enumerated() { b.frame = NSRect(x: Self.room + CGFloat(i) * 32, y: y + 6, width: 28, height: 26) }
             y += 32
         }
         let tooLong = host.canFold && y > Self.foldedHeight + 60
         folded = tooLong && !unfolded && !isFocused
         let shown = folded ? Self.foldedHeight : y
-        // Three points of extra room keep the outline of the boxes from being cut off.
-        clip.frame = NSRect(x: Look.inner - 3, y: Look.inner, width: inner + 3, height: shown)
+        clip.frame = NSRect(x: Look.inner - Self.room, y: Look.inner, width: inner + 2 * Self.room, height: shown)
         foldButton.isHidden = !(folded || (tooLong && unfolded))
         foldButton.icon = folded ? .unfold : .fold; foldButton.rename(folded ? "Show all" : "Show less")
         let bar: CGFloat = foldButton.isHidden ? 0 : 22
@@ -611,6 +663,7 @@ final class NoteView: NSView, PadTextOwner {
     /// A click beside the text still starts writing in the note.
     override func mouseDown(with event: NSEvent) {
         let y = clip.convert(event.locationInWindow, from: nil).y
+        if let table = parts.last as? TablePart, y > table.frame.maxY - TablePart.toolRoom { return addTextBelow() }
         if let i = parts.lastIndex(where: { $0.text != nil && $0.frame.minY <= y }) ?? parts.firstIndex(where: { $0.text != nil }) {
             focus(part: i, at: .max)
         } else { focus() }

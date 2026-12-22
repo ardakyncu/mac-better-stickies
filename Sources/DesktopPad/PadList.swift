@@ -204,7 +204,7 @@ final class GripView: NSView {
     }
 }
 
-/// Icons for one note. The first three are always there; "More" adds the rest to the left.
+/// Icons for one note. Three are always there; "More" adds the rest to the left.
 final class NoteToolbar: NSView {
     private unowned let app: AppModel
     private let isWindow: Bool
@@ -226,7 +226,7 @@ final class NoteToolbar: NSView {
                 self.onAct?()
             }
         }
-        extra = [act("Checklist", .checklist) { $2.addChecklist() }, act("Code", .code) { $2.addCode() }, act("Markdown", .markdown) { $2.toggleSource() },
+        extra = [act("Checklist", .checklist) { $2.addChecklist() }, act("Table", .table) { $2.addTable() }, act("Code", .code) { $2.addCode() }, act("Markdown", .markdown) { $2.toggleSource() },
                  act("Archive", .archive) { app, id, _ in app.archive(id) }, act("Delete", .delete) { app, id, _ in app.delete(id) }]
         pin = act("Pin to top", .pin) { app, id, _ in app.pin(id) }
         more = IconButton("More", .more) { [weak self] in self?.isOpen.toggle(); self?.onAct?() }
@@ -240,7 +240,7 @@ final class NoteToolbar: NSView {
     func fit(maxWidth: CGFloat) -> NSSize {
         // An empty new note offers what it can start with; the rest appears once there is something in it.
         let isEmpty = target == app.book.draft && app.book[app.book.draft]?.isBlank == true
-        let buttons = isEmpty ? Array(extra.prefix(2)) : (isOpen ? extra : []) + always
+        let buttons = isEmpty ? Array(extra.prefix(3)) : (isOpen ? extra : []) + always
         for b in extra + always { b.isHidden = !buttons.contains(b) }
         let perRow = max(1, min(buttons.count, Int(maxWidth / 28))), lines = (buttons.count + perRow - 1) / perRow
         // Fill from the bottom right, so the three fixed icons never move when the rest open.
@@ -280,6 +280,7 @@ final class QuietRow: NSView {
         Markdown.split(note.body).flatMap { segment -> [String] in
             switch segment {
             case .image: return ["Image"]
+            case .table(let source): return (Table(source: source)?.rows ?? []).filter { !Table.isBlank($0) }.map { $0.map(Markdown.plain).joined(separator: "   ") }
             case .code(_, let code): return code.components(separatedBy: "\n")
             case .text(let text):
                 return text.components(separatedBy: "\n").map { line in
