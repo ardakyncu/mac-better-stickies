@@ -17,7 +17,7 @@ protocol PadTextOwner: AnyObject {
 }
 
 /// The text view used for every piece of text in a note.
-final class PadTextView: NSTextView {
+final class PadTextView: NSTextView, Restyled {
     enum Mode { case note, source, code, cell }
     /// Keys that move between the cells of a table.
     enum Step { case up, down, left, right, tab, backTab, enter, emptyBackspace, leave }
@@ -42,10 +42,13 @@ final class PadTextView: NSTextView {
         v.isAutomaticTextReplacementEnabled = mode == .note; v.smartInsertDeleteEnabled = false
         v.linkTextAttributes = [.cursor: NSCursor.pointingHand]
         v.insertionPointColor = Look.text
+        v.restyle()
         v.delegate = v
         v.setAccessibilityLabel(mode == .code ? "Code" : mode == .source ? "Note as Markdown" : "Note text")
         return v
     }
+
+    func restyle() { selectedTextAttributes = [.backgroundColor: Look.selection] }
 
     var ns: NSString { string as NSString }
     var caret: Int { selectedRange().location }

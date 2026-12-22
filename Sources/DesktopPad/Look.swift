@@ -1,21 +1,5 @@
 import AppKit
 
-/// Colours, sizes and icons. Themes will replace these values later.
-enum Look {
-    static let size: CGFloat = 15, line: CGFloat = 22, row: CGFloat = 28
-    static let outer: CGFloat = 8, inner: CGFloat = 12
-    static let font = NSFont.systemFont(ofSize: size)
-    static let mono = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-
-    static func isDark(_ appearance: NSAppearance) -> Bool { appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
-    static func ink(_ alpha: CGFloat) -> NSColor {
-        NSColor(name: nil) { isDark($0) ? NSColor(white: 0.95, alpha: alpha) : NSColor(white: 0.1, alpha: alpha) }
-    }
-    static let text = ink(1), quiet = ink(0.74), faint = ink(0.14), wash = ink(0.07)
-    static let paper = NSColor(name: nil) { isDark($0) ? NSColor(white: 0.13, alpha: 1) : NSColor(white: 0.992, alpha: 1) }
-    static let match = NSColor(name: nil) { isDark($0) ? NSColor(red: 0.62, green: 0.47, blue: 0, alpha: 0.65) : NSColor(red: 1, green: 0.84, blue: 0.2, alpha: 0.6) }
-}
-
 /// The clipboard. The self-test swaps in its own, so it never touches yours.
 enum Clipboard { static var board = NSPasteboard.general }
 
@@ -38,6 +22,7 @@ enum Icon: String {
     case copy = "M5.5 5.5h8v8h-8zM3.2 10.5h-.7v-8h8v.7"
     case done = "M3 8.5l3.2 3.2L13 4.5"
     case back = "M9.5 3.5L5 8l4.5 4.5"
+    case appearance = "M2 5h6M12 5h2M2 11h2M8 11h6"
     case close = "M4 4l8 8M12 4l-8 8"
     case unfold = "M4 6.2l4 4 4-4"
     case fold = "M4 9.8l4-4 4 4"
@@ -75,6 +60,7 @@ enum Icon: String {
         }
         apply()
         if self == .search { p.appendOval(in: NSRect(x: 2.7, y: 2.7, width: 8.6, height: 8.6)) }
+        if self == .appearance { p.appendOval(in: NSRect(x: 8.2, y: 3.2, width: 3.6, height: 3.6)); p.appendOval(in: NSRect(x: 4.2, y: 9.2, width: 3.6, height: 3.6)) }
         p.lineWidth = self == .more ? 2.6 : self == .search ? 1.6 : 1.4
         p.lineCapStyle = .round; p.lineJoinStyle = .round
         return p
@@ -122,13 +108,16 @@ final class IconButton: DrawnButton {
 }
 
 /// A text button such as Undo or Restore.
-final class WordButton: DrawnButton {
+final class WordButton: DrawnButton, Restyled {
     private let run: () -> Void
     init(_ name: String, _ run: @escaping () -> Void) {
         self.run = run
         super.init(frame: .zero)
         title = name; isBordered = false; target = self; action = #selector(go)
-        attributedTitle = NSAttributedString(string: name, attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: Look.text])
+        restyle()
+    }
+    func restyle() {
+        attributedTitle = NSAttributedString(string: title, attributes: [.font: Look.face(13, .semibold), .foregroundColor: Look.text])
         sizeToFit()
         setFrameSize(NSSize(width: frame.width + 16, height: 26))
     }
@@ -141,8 +130,14 @@ extension NSTextField {
     var roomyWidth: CGFloat { (attributedStringValue.size().width + 6).rounded(.up) }
 }
 
+/// A one-line label in the font of the theme.
+final class Label: NSTextField, Restyled {
+    private var size: CGFloat = 13, weight = NSFont.Weight.regular
+    fileprivate func set(_ size: CGFloat, _ weight: NSFont.Weight) { self.size = size; self.weight = weight; restyle() }
+    func restyle() { font = Look.face(size, weight) }
+}
 func label(_ text: String = "", size: CGFloat = 13, weight: NSFont.Weight = .regular, color: NSColor = Look.quiet) -> NSTextField {
-    let l = NSTextField(labelWithString: text)
-    l.font = .systemFont(ofSize: size, weight: weight); l.textColor = color; l.lineBreakMode = .byTruncatingTail
+    let l = Label(labelWithString: text)
+    l.set(size, weight); l.textColor = color; l.lineBreakMode = .byTruncatingTail
     return l
 }

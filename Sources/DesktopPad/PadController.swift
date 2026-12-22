@@ -10,6 +10,7 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
     private(set) var hotKey: HotKey!
     private(set) var list: PadList!
     let search = SearchBox()
+    private var look: IconButton!
     private let hint = label(), footer = FooterView()
     private(set) var query = "", showsArchive = false
     private var changingPlace = false, lastFocused: String?
@@ -21,7 +22,8 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
         self.app = app
         super.init(title: "Pad", stripName: "the pad", size: NSSize(width: 360, height: 520), minSize: NSSize(width: 250, height: 200))
         list = PadList(host: self, isWindow: false)
-        [list.scroll, search, hint, footer].forEach(content.addSubview)
+        look = IconButton("Appearance", .appearance) { [weak self] in self?.app.appearance.toggle() }
+        [list.scroll, search, look, hint, footer].forEach(content.addSubview)
         search.field.delegate = self
         search.onClear = { [weak self] in self?.setQuery(""); self?.focusSearch() }
         footer.onArchive = { [weak self] in self?.toggleArchive() }
@@ -68,14 +70,26 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
         changingPlace = true
         panel.makeFirstResponder(nil)
         list.closeMore()
+        app.appearance.hide()
         if !query.isEmpty || showsArchive { showsArchive = false; setQuery("") }
         applyPlace(.desktop)
         panel.releaseKeyboard()
         panel.makeFirstResponder(nil)
         changingPlace = false
     }
-    func windowDidResignKey(_ notification: Notification) { if !changingPlace { sendToDesktop() } }
-    func escape() { sendToDesktop() }
+    func windowDidResignKey(_ notification: Notification) {
+        guard !changingPlace else { return }
+        // The colour picker may have the keyboard. Which window has it is only known a moment later.
+        if app.appearance.isOpen { DispatchQueue.main.async { [weak self] in self?.keyboardLeft() } } else { sendToDesktop() }
+    }
+    func keyboardLeft() { if !panel.isKeyWindow, !app.appearance.isPicking { sendToDesktop() } }
+    func escape() { if app.appearance.isOpen { app.appearance.hide() } else { sendToDesktop() } }
+    func refreshAppearanceButton() { look.isOn = app.appearance.isOpen }
+    override func windowDidMove(_ notification: Notification) { super.windowDidMove(notification); if app.pad != nil, app.appearance.isOpen { app.appearance.place() } }
+    override func setCollapsed(_ collapse: Bool) {
+        if collapse, app.pad != nil { app.appearance.hide() }
+        super.setCollapsed(collapse)
+    }
 
     // MARK: Content
 
@@ -102,7 +116,8 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
     override func layoutContent() {
         guard list != nil else { return }
         let w = content.bounds.width, h = content.bounds.height, top: CGFloat = hint.stringValue.isEmpty ? 38 : 62
-        search.frame = NSRect(x: 12, y: 2, width: w - 24, height: 34)
+        search.frame = NSRect(x: 12, y: 2, width: w - 24 - 32, height: 34)
+        look.frame = NSRect(x: w - 12 - 28, y: 5, width: 28, height: 28)
         hint.isHidden = hint.stringValue.isEmpty
         hint.frame = NSRect(x: 18, y: 42, width: w - 36, height: 18)
         footer.frame = NSRect(x: 0, y: h - 40, width: w, height: 40)
@@ -111,6 +126,7 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
         if old != list.scroll.frame.size { list.place() }
     }
 
+    override func placeNotes() { list?.place() }
     func refreshFooter() {
         footer.show(problem: app.problem, toast: app.toast?.text, canUndo: app.canUndoToast, archived: app.book.archiveCount, inArchive: showsArchive)
     }
@@ -124,6 +140,7 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
 
     var searchTerms: [String] { NoteBook.terms(query) }
     var canFold: Bool { searchTerms.isEmpty }
+    var hasNoteBackgrounds: Bool { true }
 
     private func setQuery(_ text: String) {
         query = text
@@ -161,7 +178,7 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
         case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.moveDown(_:)), #selector(NSResponder.insertTab(_:)):
             if let first = list.noteViews.first { first.focus(atEnd: false); first.scrollToVisible(first.bounds) }
         case #selector(NSResponder.cancelOperation(_:)):
-            if query.isEmpty && !showsArchive { sendToDesktop() } else { showsArchive = false; setQuery("") }
+            if query.isEmpty && !showsArchive { escape() } else { showsArchive = false; setQuery("") }
         default: return false
         }
         return true
@@ -211,7 +228,7 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
 }
 
 /// The search field with its magnifying glass and clear button.
-final class SearchBox: NSView {
+final class SearchBox: NSView, Restyled {
     let field = SearchField()
     var onClear: (() -> Void)?
     private var clear: IconButton!
@@ -219,9 +236,9 @@ final class SearchBox: NSView {
     init() {
         super.init(frame: .zero)
         field.isBordered = false; field.drawsBackground = false; field.focusRingType = .none
-        field.font = Look.font; field.textColor = Look.text
+        field.textColor = Look.text
         field.cell?.usesSingleLineMode = true; field.cell?.isScrollable = true; field.cell?.wraps = false
-        field.placeholderAttributedString = NSAttributedString(string: "Search notes", attributes: [.font: Look.font, .foregroundColor: Look.ink(0.66)])
+        restyle()
         field.setAccessibilityLabel("Search notes")
         clear = IconButton("Clear", .close) { [weak self] in self?.onClear?() }
         clear.isHidden = true
@@ -229,6 +246,10 @@ final class SearchBox: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
+    func restyle() {
+        field.font = Look.face(15)
+        field.placeholderAttributedString = NSAttributedString(string: "Search notes", attributes: [.font: Look.face(15), .foregroundColor: Look.soft(0.66)])
+    }
     func refresh() { clear.isHidden = field.stringValue.isEmpty; needsDisplay = true }
     override func layout() {
         super.layout()

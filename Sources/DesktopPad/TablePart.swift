@@ -204,7 +204,9 @@ final class TablePart: NSView, PartView {
 
     // MARK: Sizes
 
-    static let line = Look.line, padding: CGFloat = 7, rowHeight: CGFloat = 31, toolRoom: CGFloat = 22
+    static let padding: CGFloat = 7, toolRoom: CGFloat = 22
+    static var line: CGFloat { Look.line }
+    static var rowHeight: CGFloat { Look.line + 9 }
     private struct Key: Hashable { var text: String, isHeader: Bool, align: Int, isActive: Bool }
     private var cache: [Key: (text: NSAttributedString, width: CGFloat)] = [:]
     fileprivate var widths: [CGFloat] = [], tops: [CGFloat] = [0], width: CGFloat = 0
@@ -262,8 +264,7 @@ final class TablePart: NSView, PartView {
         grid.frame = NSRect(x: 0, y: 0, width: all, height: bottom)
         scroll.frame = NSRect(x: 0, y: 0, width: width, height: bottom)
         if let cell {
-            // The text view draws one point lower than the grid does.
-            let r = content(cell).offsetBy(dx: 0, dy: -1)
+            let r = content(cell).offsetBy(dx: 0, dy: -Look.nudge(Look.face(Look.size, cell.row == 0 ? .semibold : .regular)))
             view.frame = r
             view.textContainer?.size = NSSize(width: r.width, height: .greatestFiniteMagnitude)
         }
@@ -284,6 +285,7 @@ final class TablePart: NSView, PartView {
         return grid.frame.height + Self.toolRoom
     }
 
+    func restyle() { cache = [:]; styleEditor() }
     private func styleEditor() {
         guard let cell, let storage = view.textStorage, !view.hasMarkedText() else { return }
         let align: NSTextAlignment = table.isRight(cell.column) ? .right : table.isCentred(cell.column) ? .center : .left
@@ -319,14 +321,14 @@ final class TableGrid: NSView {
             for c in 0..<table.columns {
                 let cell = TablePart.Cell(row: r, column: c)
                 if part.cell == cell {
-                    Look.ink(0.08).setFill()
+                    Look.box.setFill()
                     NSBezierPath(roundedRect: part.rect(cell).insetBy(dx: 1, dy: 1).offsetBy(dx: 0, dy: -0.5), xRadius: 5, yRadius: 5).fill()
                 }
                 if !table.rows[r][c].isEmpty {
                     if part.cell != cell { part.drawn(r, c).draw(with: part.content(cell), options: [.usesLineFragmentOrigin]) }
                 } else if r == 0, part.cell != nil {
                     let hint = NSMutableAttributedString(string: "Name", attributes: TextStyler.cellBase(header: true, align: part.aligns[c]))
-                    hint.addAttribute(.foregroundColor, value: Look.ink(0.45), range: NSRange(location: 0, length: 4))
+                    hint.addAttribute(.foregroundColor, value: Look.soft(0.45), range: NSRange(location: 0, length: 4))
                     hint.draw(with: part.content(cell), options: [.usesLineFragmentOrigin])
                 }
             }
@@ -408,7 +410,7 @@ final class TableTools: NSView {
     }
     override func draw(_ dirtyRect: NSRect) {
         let p = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
-        Look.paper.setFill(); p.fill()
+        Look.solid(behind: self).setFill(); p.fill()
         Look.ink(0.18).setStroke(); p.stroke()
     }
 }

@@ -6,6 +6,7 @@ final class AppModel {
 
     let store: DiskStore, book: NoteBook, defaults: UserDefaults
     private(set) var pad: PadController!
+    private(set) lazy var appearance = AppearancePanel(app: self)
     private(set) var windows: [String: NoteWindow] = [:]
     private var histories: [String: NoteHistory] = [:]
     private(set) var toast: Toast?
@@ -22,6 +23,8 @@ final class AppModel {
 
     init(folder: URL, defaults: UserDefaults) throws {
         self.defaults = defaults
+        let saved = defaults.data(forKey: "look").flatMap { try? JSONDecoder().decode(Theme.self, from: $0) }
+        Look.use(saved ?? .plain, coloursNotes: defaults.bool(forKey: "coloursNotes"))
         store = try DiskStore(folder: folder)
         book = NoteBook(store: store)
         if let text = store.takeOldPadText() { book.add(text.trimmingCharacters(in: .newlines)) }
@@ -31,10 +34,15 @@ final class AppModel {
         store.removeUnusedImages(keeping: book.imagesInUse)
         store.onSaveProblem = { [weak self] in self?.problem = $0.map { "Not saved yet: \($0)" } }
         pad = PadController(app: self)
+        pad.restyle()
         syncWindows()
         if let file = store.recovered { problem = "The notes file was damaged. It is kept as \(file.lastPathComponent)." }
         tidy()
         tidyTimer = .scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.tidy() }
+        // "Reduce transparency" and "Increase contrast" in System Settings count at once.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Look.use(Look.theme, coloursNotes: Look.coloursNotes); self?.restyle()
+        }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             self?.pad.restorePlace()
             self?.windows.values.forEach { $0.restorePlace() }
@@ -61,6 +69,26 @@ final class AppModel {
     }
 
     func noteEdited(_ id: String) { pad.refreshPill(); windows[id]?.refreshPill() }
+
+    // MARK: Appearance
+
+    func setLook(_ theme: Theme, coloursNotes: Bool) {
+        guard theme != Look.theme || coloursNotes != Look.coloursNotes else { return }
+        Look.use(theme, coloursNotes: coloursNotes)
+        if let data = try? JSONEncoder().encode(theme) { defaults.set(data, forKey: "look") }
+        defaults.set(coloursNotes, forKey: "coloursNotes")
+        restyle()
+    }
+    private func restyle() {
+        pad.restyle()
+        windows.values.forEach { $0.restyle() }
+        if appearance.isOpen { appearance.refresh() }
+    }
+    func setColour(_ id: String, _ colour: NoteColour?) {
+        book.setColour(id, colour)
+        refresh()
+        windows[id]?.restyle()
+    }
 
     // MARK: Actions
 

@@ -11,7 +11,7 @@ protocol NoteStore: AnyObject {
 /// if typing outpaces the disk, only the newest version of a note is written.
 final class DiskStore: NoteStore {
     enum Problem: Error { case newerVersion, unusable(String) }
-    static let version: Int32 = 1
+    static let version: Int32 = 2
 
     let folder: URL
     var imageFolder: URL { folder.appendingPathComponent("images", isDirectory: true) }
@@ -59,7 +59,14 @@ final class DiskStore: NoteStore {
               pinned INTEGER NOT NULL, position REAL NOT NULL, archived REAL, archived_by_pad INTEGER NOT NULL,
               deleted REAL, window TEXT)
             """)
-        try run("PRAGMA user_version = \(Self.version)")
+        guard found < Self.version else { return }
+        // Version 2 adds a colour to every note. It only adds, so nothing written before can get lost.
+        try run("BEGIN IMMEDIATE")
+        do {
+            if try text("SELECT count(*) FROM pragma_table_info('notes') WHERE name = 'colour'") == "0" { try run("ALTER TABLE notes ADD COLUMN colour TEXT") }
+            try run("PRAGMA user_version = \(Self.version)")
+            try run("COMMIT")
+        } catch { sqlite3_exec(db, "ROLLBACK", nil, nil, nil); throw error }
     }
 
     private func problem() -> Problem { .unusable(db.map { String(cString: sqlite3_errmsg($0)) } ?? "Out of memory") }
@@ -82,7 +89,7 @@ final class DiskStore: NoteStore {
         queue.sync {
             var q: OpaquePointer?, list: [Note] = []
             defer { sqlite3_finalize(q) }
-            let sql = "SELECT id, body, created, edited, pinned, position, archived, archived_by_pad, deleted, window FROM notes"
+            let sql = "SELECT id, body, created, edited, pinned, position, archived, archived_by_pad, deleted, window, colour FROM notes"
             guard sqlite3_prepare_v2(db, sql, -1, &q, nil) == SQLITE_OK else { return [] }
             let string = { (i: Int32) -> String? in
                 guard let bytes = sqlite3_column_blob(q, i) else { return sqlite3_column_type(q, i) == SQLITE_NULL ? nil : "" }
@@ -93,7 +100,7 @@ final class DiskStore: NoteStore {
                 list.append(Note(id: string(0)!, body: string(1)!, created: date(2)!, edited: date(3)!,
                                  pinned: sqlite3_column_int(q, 4) != 0, position: sqlite3_column_double(q, 5), archived: date(6),
                                  archivedByPad: sqlite3_column_int(q, 7) != 0, deleted: date(8),
-                                 window: string(9).flatMap { try? JSONDecoder().decode(Placement.self, from: Data($0.utf8)) }))
+                                 window: string(9).flatMap { try? JSONDecoder().decode(Placement.self, from: Data($0.utf8)) }, colour: string(10).flatMap(NoteColour.init)))
             }
             return list
         }
@@ -144,7 +151,7 @@ final class DiskStore: NoteStore {
             guard sqlite3_step(q) == SQLITE_DONE else { throw problem() }
             return
         }
-        guard sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO notes VALUES (?,?,?,?,?,?,?,?,?,?)", -1, &q, nil) == SQLITE_OK else { throw problem() }
+        guard sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO notes (id, body, created, edited, pinned, position, archived, archived_by_pad, deleted, window, colour) VALUES (?,?,?,?,?,?,?,?,?,?,?)", -1, &q, nil) == SQLITE_OK else { throw problem() }
         let date = { (i: Int32, d: Date?) in _ = d.map { sqlite3_bind_double(q, i, $0.timeIntervalSince1970) } ?? sqlite3_bind_null(q, i) }
         bind(1, note.id); bind(2, note.body)
         date(3, note.created); date(4, note.edited)
@@ -154,6 +161,7 @@ final class DiskStore: NoteStore {
         sqlite3_bind_int(q, 8, note.archivedByPad ? 1 : 0)
         date(9, note.deleted)
         if let place = note.window, let json = try? JSONEncoder().encode(place) { bind(10, String(decoding: json, as: UTF8.self)) }
+        if let colour = note.colour { bind(11, colour.rawValue) }
         guard sqlite3_step(q) == SQLITE_DONE else { throw problem() }
     }
 

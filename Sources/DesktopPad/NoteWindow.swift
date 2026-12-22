@@ -22,6 +22,7 @@ final class NoteWindow: Surface, NoteHost {
         panel.onUndo = { [weak self] in self?.app.undoToast() }
         restorePlace()
         reload()
+        restyle()
         if app.book[id]?.window?.h == 0 { fitHeight() }
         panel.orderFrontRegardless()
         panel.makeFirstResponder(nil)
@@ -44,7 +45,10 @@ final class NoteWindow: Surface, NoteHost {
 
     var searchTerms: [String] { [] }
     var canFold: Bool { false }
+    var hasNoteBackgrounds: Bool { false }
+    override var tint: NoteColour? { Look.coloursNotes ? app.book[id]?.colour : nil }
     var noteView: NoteView? { list.noteView(id) }
+    override func placeNotes() { list?.place() }
     func reload() { list.show([.note(id)], message: ""); refreshPill() }
     func noteChangedHeight(_ view: NoteView) { list.place() }
     func noteLeave(_ view: NoteView, up: Bool) {}

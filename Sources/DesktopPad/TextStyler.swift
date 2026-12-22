@@ -15,7 +15,7 @@ enum TextStyler {
     /// Above this length only the plain look is applied, so typing stays quick.
     static let limit = 40_000
 
-    static let base: [NSAttributedString.Key: Any] = [.font: Look.font, .foregroundColor: Look.text, .paragraphStyle: paragraph()]
+    static var base: [NSAttributedString.Key: Any] { [.font: Look.font, .foregroundColor: Look.text, .paragraphStyle: paragraph()] }
     private static let hidden: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 0.01), .foregroundColor: NSColor.clear]
 
     static func paragraph(first: CGFloat = 0, rest: CGFloat = 0, spacing: CGFloat = 0, line: CGFloat = Look.line) -> NSParagraphStyle {
@@ -67,7 +67,7 @@ enum TextStyler {
     static func cellBase(header: Bool, align: NSTextAlignment) -> [NSAttributedString.Key: Any] {
         let p = paragraph().mutableCopy() as! NSMutableParagraphStyle
         p.alignment = align
-        return [.font: header ? NSFont.systemFont(ofSize: Look.size, weight: .semibold) : NSFont.monospacedDigitSystemFont(ofSize: Look.size, weight: .regular), .foregroundColor: Look.text, .paragraphStyle: p]
+        return [.font: Look.digits(Look.face(Look.size, header ? .semibold : .regular)), .foregroundColor: Look.text, .paragraphStyle: p]
     }
     /// A cell has bold, links and so on, but no lists or headings.
     static func styleCell(_ s: NSMutableAttributedString, header: Bool, align: NSTextAlignment, active: Bool, terms: [String]) {
@@ -82,7 +82,7 @@ enum TextStyler {
         var mark: Mark?, faded = false
         if let h = Markdown.heading(line) {
             let size = Look.size * [1.4, 1.2, 1.07][h.level - 1]
-            s.addAttributes([.font: NSFont.systemFont(ofSize: size, weight: .semibold), .paragraphStyle: paragraph(line: (size * 1.42).rounded())], range: full)
+            s.addAttributes([.font: Look.face(size, .semibold), .paragraphStyle: paragraph(line: (size * 1.42).rounded())], range: full)
             let symbols = NSRange(location: range.location, length: h.length)
             s.addAttributes(active ? [.foregroundColor: Look.ink(0.4)] : hidden, range: symbols)
         } else if let p = Markdown.prefix(of: line) {
@@ -110,7 +110,7 @@ enum TextStyler {
                 s.addAttribute(.paragraphStyle, value: paragraph(rest: (number as NSString).size(withAttributes: [.font: Look.font]).width), range: full)
             }
             if p.isHidden { s.addAttributes(hidden, range: prefix) }
-            if faded { s.addAttribute(.foregroundColor, value: Look.ink(0.66), range: NSRange(location: NSMaxRange(prefix), length: range.length - p.length)) }
+            if faded { s.addAttribute(.foregroundColor, value: Look.soft(0.66), range: NSRange(location: NSMaxRange(prefix), length: range.length - p.length)) }
         } else if line.hasPrefix("|") {
             // The start of a table. It becomes a real one after Return.
             s.addAttribute(.font, value: Look.mono, range: range)
@@ -127,7 +127,7 @@ enum TextStyler {
             case .bold: addTrait(.boldFontMask, s, content)
             case .italic: addTrait(.italicFontMask, s, content)
             case .strike: s.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: content)
-            case .code: s.addAttributes([.font: Look.mono.withSize(13.5), .backgroundColor: Look.ink(0.1)], range: content)
+            case .code: s.addAttributes([.font: Look.mono.withSize(Look.mono.pointSize + 0.5), .backgroundColor: Look.ink(0.1)], range: content)
             case .link(let target):
                 s.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: content)
                 // While a line is being edited, a click places the cursor instead of opening the link.
@@ -137,9 +137,18 @@ enum TextStyler {
         }
     }
 
+    private static func slanted(_ font: NSFont) -> NSFont {
+        var lean = CGAffineTransform(a: 1, b: 0, c: 0.2, d: 1, tx: 0, ty: 0)
+        return CTFontCreateCopyWithAttributes(font, font.pointSize, &lean, nil) as NSFont
+    }
     private static func addTrait(_ trait: NSFontTraitMask, _ s: NSMutableAttributedString, _ range: NSRange) {
         s.enumerateAttribute(.font, in: range) { font, r, _ in
-            if let font = font as? NSFont, font.pointSize > 1 { s.addAttribute(.font, value: NSFontManager.shared.convert(font, toHaveTrait: trait), range: r) }
+            guard let font = font as? NSFont, font.pointSize > 1 else { return }
+            let new = NSFontManager.shared.convert(font, toHaveTrait: trait), has = new.fontDescriptor.symbolicTraits
+            s.addAttribute(.font, value: new, range: r)
+            // Some fonts have no italic or bold of their own.
+            if trait == .italicFontMask, !has.contains(.italic) { s.addAttribute(.font, value: slanted(font), range: r) }
+            if trait == .boldFontMask, !has.contains(.bold), new.fontName == font.fontName { s.addAttribute(.strokeWidth, value: -3.5, range: r) }
         }
     }
 }

@@ -23,6 +23,8 @@ struct Note: Equatable {
     var deleted: Date?
     /// Set while the note is pulled out into its own window.
     var window: Placement?
+    /// Shown while "Colour for each note" is on.
+    var colour: NoteColour?
 
     var isActive: Bool { archived == nil && deleted == nil }
     var isBlank: Bool { body.allSatisfy(\.isWhitespace) }
@@ -178,6 +180,12 @@ final class NoteBook {
         note.pinned = pinned
         note.edited = now() // Otherwise an old note could be archived the moment it is unpinned.
         set(note)
+    }
+
+    func setColour(_ id: String, _ colour: NoteColour?) {
+        guard var note = notes[id], note.colour != colour else { return }
+        note.colour = colour
+        if id == draft { notes[id] = note } else { set(note) }
     }
 
     /// Saves where a pulled-out note is. Pass nil to put it back on the pad.

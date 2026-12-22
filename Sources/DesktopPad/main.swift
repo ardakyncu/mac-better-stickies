@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func togglePad() { app.pad.toggle() }
     @objc func newNote() { app.pad.setCollapsed(false); app.pad.bringForward(focus: false); app.pad.newNote() }
     @objc func find() { app.pad.setCollapsed(false); app.pad.bringForward(focus: false); app.pad.focusSearch() }
+    @objc func showAppearance() { app.pad.setCollapsed(false); app.pad.bringForward(focus: false); app.appearance.show() }
     @objc func resetPlace() { app.pad.resetPlace() }
     @objc func setArchiveDays(_ sender: NSMenuItem) { app.archiveDays = sender.tag }
 
@@ -50,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Show or Hide Pad", #selector(togglePad), "n", [.control, .option]))
         if !app.pad.hotKey.isRegistered { menu.addItem(NSMenuItem(title: "⌃⌥N is used by another app", action: nil, keyEquivalent: "")) }
         menu.addItem(item("New Note", #selector(newNote)))
+        menu.addItem(item("Appearance…", #selector(showAppearance)))
         menu.addItem(.separator())
         let archive = NSMenuItem(title: "Archive Untouched Notes", action: nil, keyEquivalent: "")
         for (title, days) in [("After 7 Days", 7), ("After 14 Days", 14), ("After 30 Days", 30), ("Never", 0)] {

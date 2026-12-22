@@ -132,6 +132,8 @@ final class StripView: NSView {
 
 /// The rounded sheet behind everything.
 final class SheetView: NSView {
+    /// Set when the whole window has the colour of its note.
+    var tint: NoteColour? { didSet { needsDisplay = true } }
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
@@ -144,7 +146,7 @@ final class SheetView: NSView {
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = Look.paper.cgColor
+            layer?.backgroundColor = (tint?.rgb.colour ?? Look.paper.withAlphaComponent(1 - Look.transparency)).cgColor
             layer?.borderWidth = 0.5
             layer?.borderColor = Look.faint.cgColor
         }
@@ -184,10 +186,21 @@ class Surface: NSObject, NSWindowDelegate {
         arrange()
     }
 
+    var tint: NoteColour? { nil }
+    /// Applies the current theme.
+    func restyle() {
+        sheet.tint = tint
+        panel.appearance = Look.appearance(tint)
+        Look.restyle(sheet)
+        arrange(); placeNotes(); refreshPill()
+        panel.invalidateShadow()
+    }
+
     /// For subclasses: text of the pill, saving, and laying out `content`.
     var pill: (title: String, detail: String) { ("", "") }
     func placeChanged(_ place: Placement) {}
     func layoutContent() {}
+    func placeNotes() {}
 
     func arrange() {
         let size = panel.frame.size, h = isCollapsed ? size.height : StripView.openHeight

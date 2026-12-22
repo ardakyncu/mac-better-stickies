@@ -22,7 +22,7 @@ enum TestHook {
     }
 
     private static func run(_ command: String, _ arg: String, _ app: AppModel) {
-        let pad = app.pad!, windows = [pad.panel] + app.windows.values.map(\.panel)
+        let pad = app.pad!, windows = [pad.panel] + app.windows.values.map(\.panel) + (app.appearance.isOpen ? [app.appearance.panel] : [])
         switch command {
         case "toggle": pad.toggle()
         case "front": pad.setCollapsed(false); pad.bringForward(focus: true)
@@ -37,6 +37,10 @@ enum TestHook {
             Clipboard.board.clearContents()
             Clipboard.board.setString(arg, forType: .string)
             Clipboard.board.setString("<html><body><table><tr><td>x</td></tr></table></body></html>", forType: .html)
+        case "look": // "theme=Rose", "paper=#aabbcc", "font=Georgia" or "clear=1"
+            let p = arg.components(separatedBy: "="); var theme = Look.theme
+            switch p[0] { case "theme": theme = Theme.all.first { $0.name == p[1] }!; case "paper": theme.paper = p[1]; case "font": theme.font = p[1]; default: theme.clear = Double(p[1])! }
+            app.setLook(theme, coloursNotes: Look.coloursNotes)
         case "cell": // "row,column" clicks a cell of the first table.
             let n = arg.split(separator: ",").compactMap { Int($0) }
             if let t = table(app), let w = t.window {
@@ -75,7 +79,8 @@ enum TestHook {
         case "render":
             let n = arg.split(separator: ",", maxSplits: 1).map(String.init)
             for (i, w) in windows.enumerated() {
-                w.appearance = NSAppearance(named: n[0] == "dark" ? .darkAqua : .aqua)
+                // Paper with a fixed colour looks the same in light and dark mode.
+                if (w.contentView as? SheetView).map({ Look.theme.paper == nil && $0.tint == nil }) ?? true { w.appearance = NSAppearance(named: n[0] == "dark" ? .darkAqua : .aqua) }
                 let v = w.contentView!; v.layoutSubtreeIfNeeded()
                 guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { continue }
                 v.cacheDisplay(in: v.bounds, to: rep)
@@ -142,7 +147,8 @@ enum TestHook {
         let grid = table(app), html = Clipboard.board.data(forType: .html).flatMap { NSAttributedString(html: $0, documentAttributes: nil) }
         return ["cell": grid?.cell.map { "\($0.row),\($0.column)" } ?? "", "tableFrame": grid.map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height] } ?? [], "tableWidth": grid?.gridWidth ?? 0,
                 "totals": grid?.shownTotals ?? [], "editor": grid?.text.map { [$0.frame.height, $0.isHidden ? 0 : 1] } ?? [], "html": html?.string ?? "",
-                "place": pad.place == .front ? "front" : "desktop", "level": p.level.rawValue, "key": p.isKeyWindow, "visible": p.isVisible,
+                "look": "\(Look.theme.name) \(Look.theme.paper ?? "auto") \(Look.theme.font) \(Look.theme.spacing) \(Look.theme.style) \(Look.theme.clear) \(Look.coloursNotes)", "panel": app.appearance.isOpen, "beside": app.appearance.isOpen ? !app.appearance.panel.frame.intersects(f) : true,
+                "colours": pad.list.noteViews.map { $0.tint?.rawValue ?? "" }, "place": pad.place == .front ? "front" : "desktop", "level": p.level.rawValue, "key": p.isKeyWindow, "visible": p.isVisible,
                 "collapsed": pad.isCollapsed, "frame": [f.minX, f.minY, f.width, f.height], "hotKey": pad.hotKey.isRegistered, "window": p.windowNumber,
                 "screen": p.screen?.localizedName ?? "", "rows": Array(list.prefix(60)), "count": list.count, "draft": pad.list.rows.first?.id == draft.id ? draft.body : "none", "scroll": pad.list.scroll.contentView.bounds.minY, "query": pad.query,
                 "focus": first is SearchEditor ? "search" : first is PadTextView ? "\((first as! PadTextView).mode)" : "", "text": first?.string ?? "",

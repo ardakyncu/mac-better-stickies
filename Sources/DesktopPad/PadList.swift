@@ -80,20 +80,24 @@ final class PadList: NSView {
         guard width > 40 else { return }
         let current = Array(rows.prefix(shown)), keep = Set(current)
         for (row, view) in views where !keep.contains(row) { view.removeFromSuperview(); views[row] = nil }
-        var y: CGFloat = 14
+        var y = max(14, 26 - Look.gap), before = false
         for (i, row) in current.enumerated() {
             let view = views[row] ?? make(row)
             if views[row] == nil, let view { views[row] = view; addSubview(view, positioned: .below, relativeTo: toolbar) }
             let w = width - 2 * Look.outer, h: CGFloat
+            // Notes with a background stand apart; the others share a thin line.
+            let isBox = (view as? NoteView)?.hasBackground ?? (Look.isCards && !isWindow), rule = i > 0 && !isBox && !before
+            if i > 0, isBox || before, row != current[0], !(i == 1 && current[0].id == host.app.book.draft) { y += Look.isCards ? 8 : 6 }
+            before = isBox
             switch view {
-            case let note as NoteView: note.showsRule = i > 0; h = note.height(for: w)
-            case let quiet as QuietRow: quiet.showsRule = i > 0; h = quiet.height(for: w)
+            case let note as NoteView: note.showsRule = rule; h = note.height(for: w)
+            case let quiet as QuietRow: quiet.showsRule = rule; h = quiet.height(for: w)
             default: continue
             }
             view?.frame = NSRect(x: Look.outer, y: y, width: w, height: h)
             y += h
         }
-        message.frame = NSRect(x: Look.outer + Look.inner, y: y + Look.inner, width: width - 40, height: 22)
+        message.frame = NSRect(x: Look.outer + Look.inner, y: y + Look.gap, width: width - 40, height: 22)
         if !message.isHidden { y += 46 }
         setFrameSize(NSSize(width: width, height: max(y + 8, scroll.contentSize.height)))
         updateToolbar()
@@ -153,11 +157,13 @@ final class PadList: NSView {
         guard let id, let view = views[.note(id)] as? NoteView else { toolbar.isHidden = true; toolbar.target = nil; grip.isHidden = true; return }
         toolbar.target = id
         let size = toolbar.fit(maxWidth: view.frame.width - 16)
-        toolbar.frame = NSRect(x: view.frame.maxX - 8 - size.width, y: max(0, view.frame.minY - 14), width: size.width, height: size.height)
+        toolbar.frame = NSRect(x: view.frame.maxX - 8 - size.width, y: max(0, view.frame.minY - 26 + Look.gap), width: size.width, height: size.height)
         toolbar.isHidden = false
+        toolbar.paper = Look.solid(behind: view)
+        toolbar.appearance = view.appearance; grip.appearance = view.appearance
         let draft = host.app.book.draft, group = noteViews.filter { $0.id != draft && host.app.book[$0.id]?.pinned == host.app.book[id]?.pinned }
         grip.isHidden = isWindow || id == draft || !host.searchTerms.isEmpty || group.count < 2
-        grip.frame = NSRect(x: 3, y: view.frame.minY + Look.inner, width: 14, height: 22)
+        grip.frame = NSRect(x: 3, y: view.frame.minY + Look.gap + (Look.line - 22) / 2, width: 14, height: 22)
     }
     func closeMore() { toolbar.isOpen = false; hovered = nil; updateToolbar() }
 
@@ -204,6 +210,30 @@ final class GripView: NSView {
     }
 }
 
+/// Gives a note one of the colours.
+final class ColourDot: DrawnButton {
+    let colour: NoteColour?
+    var isOn = false { didSet { needsDisplay = true; setAccessibilityValue(isOn ? "on" : "off") } }
+    private let run: () -> Void
+    init(_ colour: NoteColour?, _ run: @escaping () -> Void) {
+        self.colour = colour; self.run = run
+        super.init(frame: NSRect(x: 0, y: 0, width: 28, height: 26))
+        title = ""; isBordered = false; target = self; action = #selector(go)
+        let name = colour?.name ?? "Paper colour"
+        toolTip = name; setAccessibilityLabel(name)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    @objc private func go() { run() }
+    override func draw(_ dirtyRect: NSRect) {
+        let dot = NSBezierPath(ovalIn: NSRect(x: 6, y: 5, width: 16, height: 16))
+        (colour?.rgb.colour ?? Look.paper).setFill(); dot.fill()
+        Look.ink(0.45).setStroke(); dot.stroke()
+        guard isOn else { return }
+        let ring = NSBezierPath(ovalIn: NSRect(x: 3, y: 2, width: 22, height: 22)); ring.lineWidth = 2
+        Look.ink(0.88).setStroke(); ring.stroke()
+    }
+}
+
 /// Icons for one note. Three are always there; "More" adds the rest to the left.
 final class NoteToolbar: NSView {
     private unowned let app: AppModel
@@ -211,7 +241,10 @@ final class NoteToolbar: NSView {
     var target: String? { didSet { if target != oldValue { isOpen = false }; pin.isOn = target.flatMap { app.book[$0] }?.pinned ?? false; pin.rename(pin.isOn ? "Unpin" : "Pin to top") } }
     var isOpen = false { didSet { more.isOn = isOpen } }
     var onAct: (() -> Void)?
+    /// The colour of the note underneath.
+    var paper = Look.paper { didSet { needsDisplay = true } }
     var noteView: ((String) -> NoteView?)?
+    private var dots: [ColourDot] = []
     private var extra: [IconButton] = [], always: [IconButton] = []
     private var pin: IconButton!, more: IconButton!
 
@@ -231,8 +264,10 @@ final class NoteToolbar: NSView {
         pin = act("Pin to top", .pin) { app, id, _ in app.pin(id) }
         more = IconButton("More", .more) { [weak self] in self?.isOpen.toggle(); self?.onAct?() }
         always = isWindow ? [more] : [pin, act("Pull out", .pullOut) { app, id, _ in app.pullOut(id) }, more]
-        (extra + always).forEach(addSubview)
+        dots = [ColourDot(nil) { [weak self] in self?.pick(nil) }] + NoteColour.allCases.map { c in ColourDot(c) { [weak self] in self?.pick(c) } }
+        (dots + extra + always).forEach(addSubview)
     }
+    private func pick(_ colour: NoteColour?) { if let id = target { app.setColour(id, colour); onAct?() } }
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
     override func mouseDown(with event: NSEvent) {}
@@ -240,8 +275,10 @@ final class NoteToolbar: NSView {
     func fit(maxWidth: CGFloat) -> NSSize {
         // An empty new note offers what it can start with; the rest appears once there is something in it.
         let isEmpty = target == app.book.draft && app.book[app.book.draft]?.isBlank == true
-        let buttons = isEmpty ? Array(extra.prefix(3)) : (isOpen ? extra : []) + always
-        for b in extra + always { b.isHidden = !buttons.contains(b) }
+        let buttons: [NSView] = isEmpty ? Array(extra.prefix(3)) : (isOpen ? (Look.coloursNotes ? dots : []) + extra : []) + always
+        let colour = target.flatMap { app.book[$0]?.colour }
+        dots.forEach { $0.isOn = $0.colour == colour }
+        for b in dots + extra + always { b.isHidden = !buttons.contains(b) }
         let perRow = max(1, min(buttons.count, Int(maxWidth / 28))), lines = (buttons.count + perRow - 1) / perRow
         // Fill from the bottom right, so the three fixed icons never move when the rest open.
         for (i, b) in buttons.reversed().enumerated() {
@@ -252,13 +289,13 @@ final class NoteToolbar: NSView {
     }
     override func draw(_ dirtyRect: NSRect) {
         let p = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
-        Look.paper.setFill(); p.fill()
+        paper.setFill(); p.fill()
         Look.ink(0.18).setStroke(); p.stroke()
     }
 }
 
 /// An archived or pulled-out note in the list: text you can read and copy, with one action.
-final class QuietRow: NSView {
+final class QuietRow: NSView, Restyled {
     private let text: NSTextField, detail: NSTextField, action: WordButton
     private var deleteButton: IconButton?, unfold: IconButton!
     private var isLong = false, open = false
@@ -268,13 +305,16 @@ final class QuietRow: NSView {
         text = NSTextField(wrappingLabelWithString: preview)
         self.detail = label(detail); self.action = WordButton(action, run)
         super.init(frame: .zero)
-        text.font = Look.font; text.textColor = Look.text; text.isSelectable = true
+        text.textColor = Look.text; text.isSelectable = true
+        restyle()
         unfold = IconButton("Show all", .unfold) { [weak self] in self?.open.toggle(); resized() }
         [text, self.detail, self.action, unfold].forEach(addSubview)
         if let delete { let b = IconButton("Delete", .delete, delete); deleteButton = b; addSubview(b) }
     }
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
+
+    func restyle() { text.font = Look.font }
 
     static func preview(_ note: Note) -> String {
         Markdown.split(note.body).flatMap { segment -> [String] in
@@ -308,12 +348,12 @@ final class QuietRow: NSView {
     func height(for width: CGFloat) -> CGFloat {
         let inner = width - 2 * Look.inner
         text.maximumNumberOfLines = 0
-        let full = text.sizeThatFits(NSSize(width: inner, height: .greatestFiniteMagnitude)).height.rounded(.up), short: CGFloat = 76
+        let full = text.sizeThatFits(NSSize(width: inner, height: .greatestFiniteMagnitude)).height.rounded(.up), short = (4 * text.font!.boundingRectForFont.height).rounded(.up)
         isLong = full > short + 20
         text.maximumNumberOfLines = isLong && !open ? 4 : 0
         let h = isLong && !open ? short : full
-        text.frame = NSRect(x: Look.inner - 2, y: Look.inner, width: inner + 4, height: h)
-        let y = Look.inner + h + 3
+        text.frame = NSRect(x: Look.inner - 2, y: Look.gap, width: inner + 4, height: h)
+        let y = Look.gap + h + 3
         action.frame.origin = NSPoint(x: width - Look.inner - action.frame.width + 8, y: y)
         var x = action.frame.minX
         if let b = deleteButton { x -= 30; b.frame.origin = NSPoint(x: x, y: y) }
@@ -321,9 +361,10 @@ final class QuietRow: NSView {
         unfold.icon = open ? .fold : .unfold; unfold.rename(open ? "Show less" : "Show all")
         if isLong { x -= 30; unfold.frame.origin = NSPoint(x: x, y: y) }
         detail.frame = NSRect(x: Look.inner - 2, y: y + 5, width: x - Look.inner - 4, height: 17)
-        return y + 26 + Look.inner - 4
+        return y + 26 + Look.gap - 4
     }
     override func draw(_ dirtyRect: NSRect) {
+        if Look.isCards { Look.box.setFill(); NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10).fill() }
         if showsRule { Look.faint.setFill(); NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill() }
     }
 }

@@ -5,6 +5,8 @@ protocol NoteHost: AnyObject {
     var app: AppModel { get }
     var searchTerms: [String] { get }
     var canFold: Bool { get }
+    /// True on the pad, where each note may have a background of its own.
+    var hasNoteBackgrounds: Bool { get }
     func noteChangedHeight(_ view: NoteView)
     func noteLeave(_ view: NoteView, up: Bool)
     func escape()
@@ -33,7 +35,7 @@ final class NoteHistory {
     }
 }
 
-protocol PartView: NSView {
+protocol PartView: Restyled {
     var segment: Segment { get }
     var text: PadTextView? { get }
     func height(for width: CGFloat) -> CGFloat
@@ -65,7 +67,7 @@ final class TextPart: NSView, PartView {
     func restyle() {
         guard let storage = view.textStorage, !view.hasMarkedText() else { return }
         if view.mode == .source {
-            let plain: [NSAttributedString.Key: Any] = [.font: Look.mono, .foregroundColor: Look.text, .paragraphStyle: TextStyler.paragraph(line: 20)]
+            let plain: [NSAttributedString.Key: Any] = [.font: Look.mono, .foregroundColor: Look.text, .paragraphStyle: TextStyler.paragraph(line: Look.line - 2)]
             storage.setAttributes(plain, range: NSRange(location: 0, length: storage.length))
             view.typingAttributes = plain
         } else {
@@ -91,7 +93,7 @@ final class TextPart: NSView, PartView {
             view.setFrameSize(NSSize(width: width, height: view.frame.height))
             view.textContainer?.size = NSSize(width: width, height: .greatestFiniteMagnitude)
         }
-        let line = view.mode == .source ? 20 : Look.line
+        let line = view.mode == .source ? Look.line - 2 : Look.line
         guard let layout = view.textLayoutManager else { return line }
         layout.ensureLayout(for: layout.documentRange)
         var bottom = layout.usageBoundsForTextContainer.maxY
@@ -119,7 +121,7 @@ final class TextPart: NSView, PartView {
         for (box, mark) in zip(boxes, checks) {
             guard case .check(let done) = mark.kind, let row = firstRow(of: mark.line) else { continue }
             let name = view.ns.substring(with: NSRange(location: NSMaxRange(mark.prefix), length: mark.line.length - mark.prefix.length))
-            box.frame = NSRect(x: CGFloat(mark.depth) * 22 - 3, y: (row.top + (min(row.height, Look.line) - 23) / 2).rounded() + 2, width: 24, height: 24)
+            box.frame = NSRect(x: CGFloat(mark.depth) * 22 - 3, y: (row.top + Look.line - 15 - Look.size * 0.35).rounded(), width: 24, height: 24)
             box.set(done: done, name: Markdown.plain(name)) { [weak self] in self?.toggle(mark, done) }
         }
         needsDisplay = true
@@ -131,7 +133,22 @@ final class TextPart: NSView, PartView {
         view.replace(NSRange(location: box.location + 1, length: 1), done ? " " : "x", select: view.selectedRange())
     }
 
+    /// Writing lines under every row of text.
+    private func drawLines(_ dirtyRect: NSRect) {
+        Look.ink(0.2).setFill()
+        let rule = { (y: CGFloat) in NSRect(x: 0, y: y.rounded() - 1, width: self.bounds.width, height: 1).fill() }
+        guard !view.string.isEmpty, let layout = view.textLayoutManager else { return rule(Look.line) }
+        let start = layout.textLayoutFragment(for: CGPoint(x: 0, y: max(0, dirtyRect.minY)))?.rangeInElement.location ?? layout.documentRange.location
+        layout.enumerateTextLayoutFragments(from: start, options: [.ensuresLayout, .ensuresExtraLineFragment]) { f in
+            let frame = f.layoutFragmentFrame
+            for row in f.textLineFragments.dropLast() { rule(frame.minY + row.typographicBounds.maxY) }
+            rule(frame.maxY)
+            return frame.maxY < dirtyRect.maxY
+        }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
+        if Look.theme.style == .lined, view.mode == .note { drawLines(dirtyRect) }
         for mark in marks {
             guard let row = firstRow(of: mark.line) else { continue }
             switch mark.kind {
@@ -145,7 +162,9 @@ final class TextPart: NSView, PartView {
             }
         }
         if view.string.isEmpty, !placeholder.isEmpty {
-            (placeholder as NSString).draw(at: NSPoint(x: 0, y: 4), withAttributes: [.font: Look.font, .foregroundColor: Look.ink(0.6)])
+            var look = TextStyler.base
+            look[.foregroundColor] = Look.soft(0.6)
+            (placeholder as NSString).draw(with: NSRect(x: 0, y: Look.nudge(Look.font), width: bounds.width, height: Look.line), options: [.usesLineFragmentOrigin], attributes: look)
         }
     }
 }
@@ -189,7 +208,7 @@ final class SidewaysScrollView: NSScrollView {
 final class CodePart: NSView, PartView {
     let view: PadTextView
     private let language: String, scroll = SidewaysScrollView(), copyButton: IconButton
-    private static let attributes: [NSAttributedString.Key: Any] = [.font: Look.mono, .foregroundColor: Look.text, .paragraphStyle: TextStyler.paragraph(line: 19)]
+    private static var attributes: [NSAttributedString.Key: Any] { [.font: Look.mono, .foregroundColor: Look.text, .paragraphStyle: TextStyler.paragraph(line: Look.codeLine)] }
 
     init(language: String, _ code: String, owner: PadTextOwner, copy: @escaping (String) -> Void) {
         self.language = language
@@ -218,7 +237,7 @@ final class CodePart: NSView, PartView {
     }
 
     func height(for width: CGFloat) -> CGFloat {
-        let lines = view.string.components(separatedBy: "\n").count, inner = CGFloat(lines) * 19, room = width - 11 - 36
+        let lines = view.string.components(separatedBy: "\n").count, inner = CGFloat(lines) * Look.codeLine, room = width - 11 - 36
         view.textLayoutManager?.ensureLayout(for: view.textLayoutManager!.documentRange)
         let long = (view.textLayoutManager?.usageBoundsForTextContainer.maxX ?? 0).rounded(.up) + 4
         view.setFrameSize(NSSize(width: max(room, long), height: inner))
@@ -228,9 +247,9 @@ final class CodePart: NSView, PartView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        Look.ink(0.08).setFill()
+        Look.box.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
-        if view.string.isEmpty { ("Code" as NSString).draw(at: NSPoint(x: 11, y: 10), withAttributes: [.font: Look.mono, .foregroundColor: Look.ink(0.6)]) }
+        if view.string.isEmpty { ("Code" as NSString).draw(at: NSPoint(x: 11, y: 10), withAttributes: [.font: Look.mono, .foregroundColor: Look.soft(0.6)]) }
     }
 }
 
@@ -261,6 +280,7 @@ final class ImagePart: NSView, PartView {
         let scale = min(1, width / size.width, 300 / size.height)
         return NSSize(width: (size.width * scale).rounded(), height: max(30, (size.height * scale).rounded()))
     }
+    func restyle() {}
     func height(for width: CGFloat) -> CGFloat {
         let size = fitted(width)
         removeButton.frame.origin = NSPoint(x: max(2, size.width - 32), y: 4)
@@ -276,12 +296,12 @@ final class ImagePart: NSView, PartView {
         NSGraphicsContext.saveGraphicsState(); p.addClip()
         image.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
         NSGraphicsContext.restoreGraphicsState()
-        if !removeButton.isHidden { Look.paper.setFill(); NSBezierPath(roundedRect: removeButton.frame, xRadius: 6, yRadius: 6).fill() }
+        if !removeButton.isHidden { Look.solid(behind: self).setFill(); NSBezierPath(roundedRect: removeButton.frame, xRadius: 6, yRadius: 6).fill() }
     }
 }
 
 /// One editable note.
-final class NoteView: NSView, PadTextOwner {
+final class NoteView: NSView, PadTextOwner, Restyled {
     let id: String
     unowned let host: NoteHost
     private var parts: [PartView] = []
@@ -291,11 +311,11 @@ final class NoteView: NSView, PadTextOwner {
     private var unfolded = false, folded = false, loading = false, editing = false
     private var app: AppModel { host.app }
     var showsRule = false { didSet { needsDisplay = true } }
-    private static let foldedHeight: CGFloat = 242
+    private static var foldedHeight: CGFloat { 11 * Look.line }
     /// Extra room on both sides, so that outlines and table cells are not cut off.
     private static let room: CGFloat = 8
     /// The new note keeps the same height while it is empty, so opening the pad moves nothing.
-    private static let draftHeight: CGFloat = 76
+    private static var draftHeight: CGFloat { Look.line + 2 * Look.gap + 30 }
     private var isDraft: Bool { app.book.draft == id }
 
     init(_ note: Note, host: NoteHost) {
@@ -308,11 +328,17 @@ final class NoteView: NSView, PadTextOwner {
         addSubview(clip); addSubview(foldButton)
         setAccessibilityElement(true); setAccessibilityRole(.group)
         load(note.body)
+        restyle()
     }
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
     override func accessibilityLabel() -> String? { app.book[id]?.title }
     override func accessibilityValue() -> Any? { app.book[id]?.pinned == true ? "Pinned" : nil }
+
+    /// This note's own colour, unless its whole window already has it.
+    var tint: NoteColour? { host.hasNoteBackgrounds && Look.coloursNotes ? app.book[id]?.colour : nil }
+    var hasBackground: Bool { host.hasNoteBackgrounds && (Look.isCards || tint != nil) }
+    func restyle() { appearance = tint.flatMap { Look.appearance($0) } }
 
     var isFocused: Bool { (window?.firstResponder as? NSView)?.isDescendant(of: self) ?? false }
     private var focusedPart: Int? { parts.firstIndex { $0.text != nil && window?.firstResponder === $0.text } }
@@ -353,7 +379,7 @@ final class NoteView: NSView, PadTextOwner {
     func refresh() {
         guard !editing else { return }
         if let note = app.book[id], note.body != body { load(note.body) }
-        refreshPlaceholder(); refreshTerms(); needsDisplay = true
+        refreshPlaceholder(); refreshTerms(); restyle(); needsDisplay = true
     }
     private func refreshPlaceholder() { if parts.count == 1 { (parts[0] as? TextPart)?.placeholder = isDraft ? "New note" : "Note" } }
     private func refreshTerms() { 
@@ -634,17 +660,21 @@ final class NoteView: NSView, PadTextOwner {
         let tooLong = host.canFold && y > Self.foldedHeight + 60
         folded = tooLong && !unfolded && !isFocused
         let shown = folded ? Self.foldedHeight : y
-        clip.frame = NSRect(x: Look.inner - Self.room, y: Look.inner, width: inner + 2 * Self.room, height: shown)
+        clip.frame = NSRect(x: Look.inner - Self.room, y: Look.gap, width: inner + 2 * Self.room, height: shown)
         foldButton.isHidden = !(folded || (tooLong && unfolded))
         foldButton.icon = folded ? .unfold : .fold; foldButton.rename(folded ? "Show all" : "Show less")
         let bar: CGFloat = foldButton.isHidden ? 0 : 22
-        foldButton.frame = NSRect(x: (width - 40) / 2, y: Look.inner + shown + 1, width: 40, height: 22)
-        let whole = shown + bar + 2 * Look.inner
+        foldButton.frame = NSRect(x: (width - 40) / 2, y: Look.gap + shown + 1, width: 40, height: 22)
+        let whole = shown + bar + 2 * Look.gap
         return isDraft ? max(Self.draftHeight, whole + 8) : whole
     }
 
     override func draw(_ dirtyRect: NSRect) {
         if showsRule { Look.faint.setFill(); NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill() }
+        if hasBackground {
+            (tint?.rgb.colour ?? Look.box).setFill()
+            NSBezierPath(roundedRect: isDraft ? NSRect(x: 0, y: 0, width: bounds.width, height: bounds.height - 8) : bounds, xRadius: 10, yRadius: 10).fill()
+        }
         if isDraft, isFocused {
             // A fresh piece of paper, clearly apart from the notes below.
             let sheet = NSBezierPath(roundedRect: NSRect(x: 0.5, y: 0.5, width: bounds.width - 1, height: bounds.height - 9), xRadius: 9, yRadius: 9)
@@ -653,7 +683,7 @@ final class NoteView: NSView, PadTextOwner {
         }
         if app.book[id]?.pinned == true {
             let pin = Icon.pin.path
-            var place = AffineTransform(translationByX: bounds.width - Look.inner - 13, byY: Look.inner + 5)
+            var place = AffineTransform(translationByX: bounds.width - Look.inner - 13, byY: Look.gap + (Look.line - 12) / 2)
             place.scale(0.88)
             pin.transform(using: place)
             Look.ink(0.8).set()
