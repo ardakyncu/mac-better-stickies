@@ -51,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func showAppearance() { app.pad.setCollapsed(false); app.pad.bringForward(focus: false); app.appearance.show() }
     @objc func toggleSync() { app.syncs.toggle() }
     @objc func showSyncFolder() { NSWorkspace.shared.open(app.sync.folder.root) }
+    @objc func export() { app.chooseExport() }
     @objc func resetPlace() { app.pad.resetPlace() }
     @objc func setArchiveDays(_ sender: NSMenuItem) { app.archiveDays = sender.tag }
 
@@ -74,6 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         archiveMenu.delegate = self
         archive.submenu = archiveMenu
         menu.addItem(archive)
+        menu.addItem(item("Export All Notes…", #selector(export)))
         syncItem = item("Sync with iCloud Drive", #selector(toggleSync))
         syncStatus = NSMenuItem(title: "", action: nil, keyEquivalent: ""); syncStatus.indentationLevel = 1
         syncFolder = item("Show Synced Notes in Finder", #selector(showSyncFolder)); syncFolder.indentationLevel = 1

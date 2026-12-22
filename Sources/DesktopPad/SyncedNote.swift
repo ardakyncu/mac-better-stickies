@@ -111,13 +111,7 @@ struct SyncedNote: Equatable {
     /// "Trip to Rome 3f2a9c.md". The letters at the end keep two notes with the same title apart.
     var fileName: String {
         let title = Note(id: id, body: body, created: Date(), edited: Date(), position: 0).title
-        let safe = title.components(separatedBy: CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters).union(.newlines)).joined(separator: " ")
-            .split(separator: " ").joined(separator: " ").drop { $0 == "." || $0 == "~" }
-        // iCloud Drive accepts 255 bytes, and some letters need several.
-        var short = String(safe.prefix(50))
-        while short.utf8.count > 180 { short.removeLast() }
-        short = short.trimmingCharacters(in: .whitespaces)
-        return "\(short.isEmpty ? "Note" : short) \(id.prefix(6).lowercased()).md"
+        return "\(Export.fileTitle(title)) \(id.prefix(6).lowercased()).md"
     }
 
     // MARK: Two versions of one note
