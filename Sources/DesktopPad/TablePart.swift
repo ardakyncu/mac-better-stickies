@@ -92,6 +92,14 @@ final class TablePart: NSView, PartView {
         change { $0.sort(by: p.column) }
         open(p)
     }
+    /// The icons under the table, for the keyboard.
+    var commands: [Command] {
+        [Command(title: "Add Row") { [weak self] in self?.addRow() }, Command(title: "Add Column") { [weak self] in self?.addColumn() },
+         Command(title: "Delete Row") { [weak self] in self?.deleteRow() }, Command(title: "Delete Column") { [weak self] in self?.deleteColumn() },
+         Command(title: "Sort by This Column") { [weak self] in self?.sort() }]
+        + Table.Summary.allCases.map { kind in Command(title: kind.name, isOn: table.summary == kind) { [weak self] in self?.setSummary(kind) } }
+        + [Command(title: "Copy Table") { [weak self] in self.map { $0.onCopy?($0.table) } }, Command(title: "Delete Table") { [weak self] in self?.onDelete?() }]
+    }
     func setSummary(_ new: Table.Summary) { if new != table.summary { change { $0.summary = new } } }
     private func paste(_ new: Table) {
         guard let p = cell else { return }
@@ -121,6 +129,7 @@ final class TablePart: NSView, PartView {
         let name = Markdown.unmarked(table.rows[0][to.column])
         view.setAccessibilityLabel(to.row == 0 ? "Column name \(to.column + 1)" : "\(name.isEmpty ? "Column \(to.column + 1)" : name), row \(to.row)")
         view.isHidden = false
+        view.setAccessibilityParent(grid.element(to.row, to.column))
         styleEditor()
         layoutCells()
         switch caret {
@@ -305,14 +314,52 @@ final class TableGrid: NSView {
     fileprivate weak var part: TablePart?
     init() {
         super.init(frame: .zero)
-        setAccessibilityElement(true); setAccessibilityRole(.group)
+        setAccessibilityElement(true); setAccessibilityRole(.table)
     }
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .iBeam) }
-    override func accessibilityChildren() -> [Any]? { part?.cell == nil ? [] : [part!.view] }
-    override func accessibilityValue() -> Any? { part?.table.rows.map { $0.map(Markdown.unmarked).joined(separator: ", ") }.joined(separator: "\n") }
+
+    // MARK: VoiceOver
+
+    private var lines: [TableRowElement] = []
+    /// One element for each row, the totals included. They stay the same while you type.
+    private var allLines: [TableRowElement] {
+        guard let part, !part.widths.isEmpty else { return [] }
+        let count = part.table.rows.count + (part.hasSummary ? 1 : 0)
+        if lines.count != count || lines.first?.cells.count != part.table.columns { lines = (0..<count).map { TableRowElement(grid: self, row: $0, columns: part.table.columns) } }
+        return lines
+    }
+    func element(_ row: Int, _ column: Int) -> NSAccessibilityElement? {
+        let all = allLines
+        return all.indices.contains(row) && all[row].cells.indices.contains(column) ? all[row].cells[column] : nil
+    }
+    override func accessibilityChildren() -> [Any]? { allLines }
+    override func accessibilityRows() -> [Any]? { allLines }
+    override func accessibilityVisibleRows() -> [Any]? { allLines }
+    override func accessibilityRowCount() -> Int { allLines.count }
+    override func accessibilityColumnCount() -> Int { part?.table.columns ?? 0 }
+    override func accessibilityCell(forColumn column: Int, row: Int) -> Any? { element(row, column) }
+
+    fileprivate func area(_ row: Int, _ column: Int?) -> NSRect {
+        guard let part, row < part.tops.count, column ?? 0 < part.widths.count else { return .zero }
+        let isTotal = row == part.table.rows.count
+        guard let column else { return NSRect(x: 0, y: part.tops[row], width: bounds.width, height: isTotal ? TablePart.rowHeight : part.tops[row + 1] - part.tops[row]) }
+        return isTotal ? totalRect(column) : part.rect(.init(row: row, column: column))
+    }
+    fileprivate func words(_ row: Int, _ column: Int) -> (name: String, text: String) {
+        guard let part, column < part.table.columns else { return ("", "") }
+        let head = Markdown.unmarked(part.table.rows[0][column]), name = head.isEmpty ? "Column \(column + 1)" : head
+        if row == part.table.rows.count { return (name, part.total(column)?.string ?? "") }
+        guard row < part.table.rows.count else { return ("", "") }
+        return row == 0 ? ("Column name \(column + 1)", head) : (name, Markdown.unmarked(part.table.rows[row][column]))
+    }
+    fileprivate func editor(_ row: Int, _ column: Int) -> PadTextView? { part?.cell == .init(row: row, column: column) ? part?.view : nil }
+    fileprivate func edit(_ row: Int, _ column: Int) -> Bool {
+        guard let part, row < part.table.rows.count else { return false }
+        part.open(.init(row: row, column: column)); return true
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let part, !part.widths.isEmpty else { return }
@@ -413,4 +460,43 @@ final class TableTools: NSView {
         Look.solid(behind: self).setFill(); p.fill()
         Look.ink(0.18).setStroke(); p.stroke()
     }
+}
+
+/// One row of a table, as VoiceOver sees it. The cells are drawn, so they have no views.
+final class TableRowElement: NSAccessibilityElement {
+    fileprivate weak var grid: TableGrid?
+    private let row: Int
+    private(set) var cells: [TableCellElement] = []
+    init(grid: TableGrid, row: Int, columns: Int) {
+        self.grid = grid; self.row = row
+        super.init()
+        cells = (0..<columns).map { TableCellElement(line: self, row: row, column: $0) }
+    }
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .row }
+    override func accessibilitySubrole() -> NSAccessibility.Subrole? { .tableRow }
+    override func accessibilityIndex() -> Int { row }
+    override func accessibilityParent() -> Any? { grid }
+    override func accessibilityChildren() -> [Any]? { cells }
+    override func accessibilityFrame() -> NSRect { grid.map { $0.onScreen($0.area(row, nil)) } ?? .zero }
+}
+final class TableCellElement: NSAccessibilityElement {
+    private weak var line: TableRowElement?
+    private let row: Int, column: Int
+    fileprivate init(line: TableRowElement, row: Int, column: Int) { self.line = line; self.row = row; self.column = column; super.init() }
+    private var grid: TableGrid? { line?.grid }
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .cell }
+    override func accessibilityParent() -> Any? { line }
+    override func accessibilityLabel() -> String? { grid?.words(row, column).name }
+    override func accessibilityValue() -> Any? { grid.map { let t = $0.words(row, column).text; return t.isEmpty ? "empty" : t } }
+    override func accessibilityRowIndexRange() -> NSRange { NSRange(location: row, length: 1) }
+    override func accessibilityColumnIndexRange() -> NSRange { NSRange(location: column, length: 1) }
+    override func accessibilityChildren() -> [Any]? { grid?.editor(row, column).map { [$0] } ?? [] }
+    override func accessibilityFrame() -> NSRect { grid.map { $0.onScreen($0.area(row, column)) } ?? .zero }
+    /// Puts the cursor in the cell.
+    override func accessibilityPerformPress() -> Bool { grid?.edit(row, column) ?? false }
+}
+extension NSView {
+    func onScreen(_ r: NSRect) -> NSRect { window?.convertToScreen(convert(r, to: nil)) ?? .zero }
 }

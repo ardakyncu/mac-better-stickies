@@ -1,7 +1,7 @@
 import AppKit
 
-/// The small panel beside the pad with everything about its look. It never takes the keyboard,
-/// so the pad stays in front and shows each change at once.
+/// The small panel beside the pad with everything about its look. The keyboard stays in the pad,
+/// unless you open this with ⌘, to use it without a mouse.
 final class AppearancePanel: NSObject {
     private unowned let app: AppModel
     let panel: PadPanel
@@ -20,6 +20,9 @@ final class AppearancePanel: NSObject {
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         build()
+        panel.autorecalculatesKeyViewLoop = true
+        panel.onCancel = { [weak self] in self?.hide() }
+        panel.onCommand = { [weak self] in if $0.matches(Command(title: "", key: ",")) || $0.matches(Command(title: "", key: "w")) { self?.hide(); return true } else { return false } }
         NotificationCenter.default.addObserver(self, selector: #selector(pickerLeft), name: NSWindow.didResignKeyNotification, object: nil)
     }
 
@@ -31,8 +34,15 @@ final class AppearancePanel: NSObject {
         panel.orderFrontRegardless()
         app.pad.refreshAppearanceButton()
     }
+    /// Tab and the arrow keys go through everything, Space chooses, Esc closes.
+    func takeKeyboard() {
+        panel.allowsKey = true
+        panel.makeKey(); panel.makeFirstResponder(tiles.first { $0.isOn } ?? tiles.first)
+    }
     func hide() {
         guard isOpen else { return }
+        if panel.isKeyWindow, app.pad.place == .front { app.pad.panel.makeKey() }
+        panel.allowsKey = false; panel.makeFirstResponder(nil)
         if picker?.isVisible == true { picker?.orderOut(nil) }
         panel.orderOut(nil)
         app.pad.refreshAppearanceButton()
@@ -49,7 +59,7 @@ final class AppearancePanel: NSObject {
 
     private var picker: NSColorPanel?
     /// The pad stays in front while a colour is being picked.
-    var isPicking: Bool { picker?.isKeyWindow == true }
+    var isPicking: Bool { picker?.isKeyWindow == true || panel.isKeyWindow }
 
     private func pickColour() {
         let p = NSColorPanel.shared
@@ -65,7 +75,8 @@ final class AppearancePanel: NSObject {
     }
     @objc private func colourPicked(_ sender: NSColorPanel) { if isOpen, let rgb = RGB(sender.color) { change { $0.paper = rgb.hex } } }
     @objc private func pickerLeft(_ note: Notification) {
-        guard let p = picker, note.object as? NSWindow === p else { return }
+        guard let left = note.object as? NSWindow, left === picker || left === panel else { return }
+        if left === panel { panel.allowsKey = false }
         DispatchQueue.main.async { [weak self] in if let self, self.isOpen { self.app.pad.keyboardLeft() } }
     }
 
@@ -92,6 +103,7 @@ final class AppearancePanel: NSObject {
         }
         put(words("Appearance", true), NSRect(x: side, y: y + 3, width: 110, height: 19))
         close = IconButton("Close", .close) { [weak self] in self?.hide() }
+        close.isReachable = true
         put(close, NSRect(x: Self.width - 38, y: y, width: 26, height: 26))
         let reset = PlainButton("Back to default") { [weak self] in self?.app.setLook(.plain, coloursNotes: false) }
         put(reset, NSRect(x: Self.width - 38 - 112, y: y, width: 110, height: 26))
@@ -108,7 +120,7 @@ final class AppearancePanel: NSObject {
         put(swatch, NSRect(x: side + 104, y: y, width: 46, height: 26))
         y += 36
         put(words("Transparency", false), NSRect(x: side, y: y + 2, width: 90, height: 17))
-        slider = NSSlider(value: 0, minValue: 0, maxValue: 1, target: self, action: #selector(slid))
+        slider = KeySlider(value: 0, minValue: 0, maxValue: 1, target: self, action: #selector(slid))
         slider.controlSize = .small; slider.setAccessibilityLabel("Transparency")
         put(slider, NSRect(x: side + 104, y: y, width: inner - 104, height: 20))
         y += 32
@@ -121,7 +133,7 @@ final class AppearancePanel: NSObject {
             y += 61
         }
         row("Font", Theme.fonts, { Look.theme.font }) { [weak self] v in self?.change { $0.font = v } }
-        more = NSPopUpButton(frame: .zero, pullsDown: false)
+        more = KeyPopUp(frame: .zero, pullsDown: false)
         more.controlSize = .small; more.font = .systemFont(ofSize: 12); more.target = self; more.action = #selector(pickedFont)
         more.setAccessibilityLabel("Other font"); more.toolTip = "Any font on this Mac"
         put(more, NSRect(x: side - 2, y: y - 6, width: inner + 4, height: 22))
@@ -176,13 +188,15 @@ final class PlainSheet: NSView {
 
 /// A button that draws its title in the panel's own colours.
 class PlainButton: DrawnButton {
+    /// The main button of a window.
+    var isFilled = false
     private let run: () -> Void
     var isOn = false { didSet { needsDisplay = true; setAccessibilityValue(isOn ? "on" : "off") } }
     var isHovering = false { didSet { needsDisplay = true } }
     init(_ name: String, _ run: @escaping () -> Void) {
         self.run = run
         super.init(frame: .zero)
-        title = name; isBordered = false; target = self; action = #selector(go)
+        title = name; isBordered = false; target = self; action = #selector(go); isReachable = true
         setAccessibilityLabel(name)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
@@ -197,6 +211,10 @@ class PlainButton: DrawnButton {
     }
     override func draw(_ dirtyRect: NSRect) {
         if isHovering || isHighlighted { PlainSheet.ink(isHighlighted ? 0.16 : 0.08).setFill(); NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill() }
+        if isFilled {
+            PlainSheet.ink(isHighlighted ? 0.75 : isHovering ? 0.88 : 1).setFill(); NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+            return write(title, .systemFont(ofSize: 13, weight: .semibold), in: bounds, Look.isDark(effectiveAppearance) ? NSColor(white: 0.1, alpha: 1) : .white)
+        }
         write(title, .systemFont(ofSize: 13), in: bounds)
     }
 }
@@ -262,4 +280,26 @@ final class ChoiceRow: NSView {
         for (i, b) in buttons.enumerated() { b.frame = NSRect(x: 2 + CGFloat(i) * w, y: 2, width: w, height: bounds.height - 4) }
     }
     override func draw(_ dirtyRect: NSRect) { PlainSheet.ink(0.08).setFill(); NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill() }
+}
+
+private extension NSView {
+    func moveOn(_ event: NSEvent) -> Bool {
+        guard event.keyCode == 48 else { return false }
+        if event.modifierFlags.contains(.shift) { window?.selectPreviousKeyView(nil) } else { window?.selectNextKeyView(nil) }
+        return true
+    }
+}
+/// Reachable with Tab, whatever is set in System Settings.
+final class KeySlider: NSSlider {
+    override var acceptsFirstResponder: Bool { NSApp.currentEvent?.type != .leftMouseDown }
+    override func keyDown(with event: NSEvent) {
+        let step = [123: -0.1, 125: -0.1, 124: 0.1, 126: 0.1][Int(event.keyCode)]
+        if let step { doubleValue += step; sendAction(action, to: target) } else if !moveOn(event) { super.keyDown(with: event) }
+    }
+    override var canBecomeKeyView: Bool { true }
+}
+final class KeyPopUp: NSPopUpButton {
+    override var acceptsFirstResponder: Bool { NSApp.currentEvent?.type != .leftMouseDown }
+    override func keyDown(with event: NSEvent) { if !moveOn(event) { super.keyDown(with: event) } }
+    override var canBecomeKeyView: Bool { true }
 }

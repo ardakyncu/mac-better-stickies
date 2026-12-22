@@ -13,7 +13,7 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
     private var look: IconButton!
     private let hint = label(), footer = FooterView()
     private(set) var query = "", showsArchive = false
-    private var changingPlace = false, menuIsOpen = false, leftFront: Date?, lastFocused: String?
+    private var changingPlace = false, menuIsOpen = false, leftFront: Date?, lastFocused: String?, countTimer: Timer?
 
     /// Just above the desktop icons, and below every ordinary window.
     static let desktopLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
@@ -31,6 +31,8 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
         panel.onMouseDown = { [weak self] in if self?.place == .desktop { self?.bringForward(focus: false) } }
         panel.onFocus = { [weak self] in self?.focusMoved() }
         panel.onUndo = { [weak self] in self?.app.undoToast() }
+        panel.onCommand = { [weak self] event in self.map { $0.app.perform(event, in: $0) } ?? false }
+        panel.onCancel = { [weak self] in self?.cancel() }
         hotKey = HotKey(app.shortcut) { [weak self] in self?.toggle() }
         restorePlace()
         applyPlace(.desktop)
@@ -145,6 +147,7 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
         if old != list.scroll.frame.size { list.place() }
     }
 
+    override var notes: PadList? { list }
     override func placeNotes() { list?.place() }
     func refreshFooter() {
         footer.show(problem: app.problem ?? app.syncProblem, toast: app.toast?.text, canUndo: app.canUndoToast, archived: app.book.archiveCount, inArchive: showsArchive)
@@ -167,6 +170,22 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
         if search.field.stringValue != text { search.field.stringValue = text }
         search.refresh()
         reload(fromTop: true)
+        // Said after a short pause, so that it does not interrupt what you type.
+        countTimer?.invalidate()
+        if !searchTerms.isEmpty { countTimer = .scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self] _ in if let self, !self.searchTerms.isEmpty { Voice.say(self.hint.stringValue, from: self.panel) } } }
+    }
+    /// Esc: first out of the search or the archive, then back to the desktop.
+    func cancel() {
+        if query.isEmpty && !showsArchive { return escape() }
+        let wasArchive = showsArchive
+        showsArchive = false; setQuery("")
+        if wasArchive { list.focusRow(0) } else { focusSearch() }
+    }
+    /// The archive, with the first note in it ready for the keyboard.
+    func openArchive() {
+        toggleArchive()
+        if !list.focusRow(0) { focusSearch() }
+        Voice.say(!showsArchive ? "Notes" : app.book.archiveCount == 0 ? "The archive is empty" : "Archive, \(app.book.archiveCount == 1 ? "1 note" : "\(app.book.archiveCount) notes")", from: panel)
     }
     func focusSearch() {
         panel.makeFirstResponder(search.field)
@@ -195,9 +214,9 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
         switch command {
         case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.moveDown(_:)), #selector(NSResponder.insertTab(_:)):
-            if let first = list.noteViews.first { first.focus(atEnd: false); first.scrollToVisible(first.bounds) }
+            list.focusRow(0)
         case #selector(NSResponder.cancelOperation(_:)):
-            if query.isEmpty && !showsArchive { escape() } else { showsArchive = false; setQuery("") }
+            cancel()
         default: return false
         }
         return true
@@ -208,7 +227,7 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
     var focusedNote: String? { list?.focusedNote }
     func noteChangedHeight(_ view: NoteView) { list.place() }
     func noteLeave(_ view: NoteView, up: Bool) {
-        if let next = list.neighbour(of: view, up: up) { next.focus(atEnd: up); next.scrollToVisible(next.bounds) } else if up { focusSearch() }
+        list.step(from: view.id, up: up)
     }
 
     private func focusMoved() {
@@ -314,7 +333,7 @@ final class FooterView: NSView {
         archive.icon = inArchive ? .back : .archive
         archive.rename(inArchive ? "Back to notes" : archived == 1 ? "1 archived note" : "\(archived) archived notes")
         count.stringValue = "\(archived)"
-        if let text, text != lastSpoken { NSAccessibility.post(element: self, notification: .announcementRequested, userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue]) }
+        if let text, text != lastSpoken { Voice.say(canUndo ? text + ". Command Z brings it back." : text, from: window) }
         lastSpoken = text
         needsLayout = true
     }

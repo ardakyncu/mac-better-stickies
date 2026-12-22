@@ -13,6 +13,8 @@ protocol PadTextOwner: AnyObject {
     func textPaste(table: Table, _ view: PadTextView)
     func textEscape()
     func textUndo(redo: Bool)
+    /// ⌘Return: ticks the box on this line.
+    func textTick()
     func canUndo(redo: Bool) -> Bool
 }
 
@@ -75,6 +77,33 @@ final class PadTextView: NSTextView, Restyled {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    // MARK: VoiceOver
+
+    /// The hidden symbols of a list are read as what you see. Every position in the text stays the same.
+    private func spoken(_ range: NSRange) -> String {
+        guard mode == .note, NSMaxRange(range) <= ns.length else { return NSMaxRange(range) <= ns.length ? ns.substring(with: range) : "" }
+        let all = NSMutableString(string: string)
+        var at = 0
+        while at <= ns.length {
+            let line = lineRange(at: at)
+            if let p = hiddenPrefix(at: at) {
+                let sign: String
+                switch p.prefix.kind { case .check(let done): sign = done ? "☑" : "☐"; case .bullet: sign = "•"; default: sign = " " }
+                all.replaceCharacters(in: p.range, with: sign.padding(toLength: p.range.length, withPad: " ", startingAt: 0))
+            }
+            at = NSMaxRange(line) + 1
+        }
+        return all.substring(with: range)
+    }
+    override func accessibilityValue() -> String? { spoken(NSRange(location: 0, length: ns.length)) }
+    override func accessibilityString(for range: NSRange) -> String? { spoken(range) }
+    override func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {
+        guard let old = super.accessibilityAttributedString(for: range), old.length == range.length else { return NSAttributedString(string: spoken(range)) }
+        let new = NSMutableAttributedString(attributedString: old)
+        new.mutableString.setString(spoken(range))
+        return new
+    }
+
     // MARK: Keys
 
     /// Moves within the table, or out of it.
@@ -84,6 +113,7 @@ final class PadTextView: NSTextView, Restyled {
 
     override func insertNewline(_ sender: Any?) {
         if mode == .cell { return go(NSApp.currentEvent?.modifierFlags.contains(.command) == true ? .leave : .enter) }
+        if NSApp.currentEvent?.modifierFlags.contains(.command) == true { owner?.textTick(); return }
         if owner?.textReturn(self) == true { return }
         guard mode == .note, selectedRange().length == 0 else { return super.insertNewline(sender) }
         let line = lineRange(at: caret)

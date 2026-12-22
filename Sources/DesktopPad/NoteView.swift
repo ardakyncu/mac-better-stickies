@@ -133,6 +133,15 @@ final class TextPart: NSView, PartView {
         view.replace(NSRange(location: box.location + 1, length: 1), done ? " " : "x", select: view.selectedRange())
     }
 
+    private var markAtCursor: (TextStyler.Mark, Bool)? {
+        guard view.mode == .note else { return nil }
+        let line = view.lineRange(at: view.caret)
+        for m in marks where m.line.location == line.location { if case .check(let done) = m.kind { return (m, done) } }
+        return nil
+    }
+    var tickAtCursor: Bool? { markAtCursor?.1 }
+    func tick() { if let (mark, done) = markAtCursor { toggle(mark, done) } }
+
     /// Writing lines under every row of text.
     private func drawLines(_ dirtyRect: NSRect) {
         Look.ink(0.2).setFill()
@@ -255,6 +264,7 @@ final class CodePart: NSView, PartView {
 
 final class ImagePart: NSView, PartView {
     private let alt: String, file: String, source: URL, removeButton: IconButton
+    private(set) var remove: () -> Void = {}
     private var image: NSImage?
     init(alt: String, file: String, folder: URL, remove: @escaping (ImagePart) -> Void) {
         self.alt = alt; self.file = file
@@ -264,13 +274,16 @@ final class ImagePart: NSView, PartView {
         removeButton = IconButton("Remove image", .delete) { run() }
         super.init(frame: .zero)
         run = { [weak self] in if let self { remove(self) } }
+        self.remove = run
         removeButton.isHidden = true
         addSubview(removeButton)
-        setAccessibilityElement(true); setAccessibilityRole(.image); setAccessibilityLabel(alt.isEmpty ? "Image" : alt)
+        setAccessibilityElement(true); setAccessibilityRole(.image)
+        setAccessibilityCustomActions([NSAccessibilityCustomAction(name: "Remove Image") { run(); return true }])
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    override func accessibilityLabel() -> String? { image == nil ? "Image not found" : alt.isEmpty ? "Image" : alt }
     var segment: Segment { .image(alt: alt, file: file) }
     var text: PadTextView? { nil }
     override var isFlipped: Bool { true }
@@ -342,6 +355,10 @@ final class NoteView: NSView, PadTextOwner, Restyled {
     override var isFlipped: Bool { true }
     override func accessibilityLabel() -> String? { app.book[id]?.title }
     override func accessibilityValue() -> Any? { app.book[id]?.pinned == true ? "Pinned" : nil }
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        guard let list = superview as? PadList else { return nil }
+        return app.noteCommands(self, list).flatMap { $0 }.filter(\.isSpoken).map { c in NSAccessibilityCustomAction(name: c.title) { c.run(); return true } }
+    }
 
     /// This note's own colour, unless its whole window already has it.
     var tint: NoteColour? { host.hasNoteBackgrounds && Look.coloursNotes ? app.book[id]?.colour : nil }
@@ -453,6 +470,18 @@ final class NoteView: NSView, PadTextOwner, Restyled {
     func focusMoved() {
         for part in parts { (part as? TextPart)?.cursorMoved(); (part as? TablePart)?.focusChanged() }
         if isDraft { needsDisplay = true }
+    }
+
+    // MARK: Actions from the keyboard
+
+    var focusedTable: TablePart? { parts.compactMap { $0 as? TablePart }.first { $0.cell != nil } }
+    var images: [ImagePart] { parts.compactMap { $0 as? ImagePart } }
+    /// Whether the box on the line with the cursor is ticked. Nil when there is none.
+    var tickAtCursor: Bool? { focusedPart.flatMap { parts[$0] as? TextPart }?.tickAtCursor }
+    func tick() {
+        guard let i = focusedPart, let part = parts[i] as? TextPart, let done = part.tickAtCursor else { return }
+        part.tick()
+        Voice.say(done ? "Not ticked" : "Ticked")
     }
 
     // MARK: Actions from the icons
@@ -643,7 +672,10 @@ final class NoteView: NSView, PadTextOwner, Restyled {
 
     func textEscape() { host.escape() }
     func canUndo(redo: Bool) -> Bool { redo ? !app.history(id).future.isEmpty : !app.history(id).past.isEmpty || app.canUndoToast }
+    func textTick() { tick() }
     func textUndo(redo: Bool) {
+        // A note that was just deleted or archived comes back first, although the cursor is in this one now.
+        if !redo, app.canUndoToast, app.toastIsLatest { return app.undoToast() }
         guard let back = app.history(id).step(redo: redo, current: step) else { if !redo { app.undoToast() }; return }
         load(back.body)
         save()

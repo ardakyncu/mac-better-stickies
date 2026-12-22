@@ -20,6 +20,8 @@ final class NoteWindow: Surface, NoteHost {
         panel.onMouseDown = { [weak self] in self?.panel.allowsKey = true }
         panel.onFocus = { [weak self] in self?.focusMoved() }
         panel.onUndo = { [weak self] in self?.app.undoToast() }
+        panel.onCommand = { [weak self] event in self.map { $0.app.perform(event, in: $0) } ?? false }
+        panel.onCancel = { [weak self] in self?.escape() }
         restorePlace()
         reload()
         restyle()
@@ -43,13 +45,14 @@ final class NoteWindow: Surface, NoteHost {
         return Placement(display: displayID(screen), x: (fits ? right : pad.minX - 296) - screen.frame.minX + n, top: screen.frame.maxY - pad.maxY + n, w: 280, h: 0)
     }
 
+    override var notes: PadList? { list }
     var searchTerms: [String] { [] }
     var canFold: Bool { false }
     var hasNoteBackgrounds: Bool { false }
     override var tint: NoteColour? { Look.coloursNotes ? app.book[id]?.colour : nil }
     var noteView: NoteView? { list.noteView(id) }
     override func placeNotes() { list?.place() }
-    func reload() { list.show([.note(id)], message: ""); refreshPill() }
+    func reload() { list.show([.note(id)], message: ""); refreshPill(); panel.title = app.book[id]?.title ?? "Note" }
     func noteChangedHeight(_ view: NoteView) { list.place() }
     func noteLeave(_ view: NoteView, up: Bool) {}
     func escape() { panel.makeFirstResponder(nil); panel.releaseKeyboard(); panel.allowsKey = false }

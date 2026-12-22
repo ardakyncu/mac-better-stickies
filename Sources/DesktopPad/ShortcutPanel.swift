@@ -17,6 +17,8 @@ final class ShortcutPanel: NSObject, NSWindowDelegate {
         panel.level = .floating; panel.allowsKey = true; panel.delegate = self
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         build()
+        panel.autorecalculatesKeyViewLoop = true
+        panel.onCancel = { [weak self] in self?.hide() }
         field.onKeys = { [weak self] in self?.pressed($0) }
         field.onCancel = { [weak self] in self?.hide() }
     }
@@ -44,6 +46,7 @@ final class ShortcutPanel: NSObject, NSWindowDelegate {
         guard app.setShortcut(new) else { refresh(); return say("macOS does not allow \(new?.text ?? "this")." , isWarning: true) }
         app.pad.hotKey.pause()
         refresh()
+        panel.makeFirstResponder(field) // The button that was pressed may be gone.
         say(new == nil ? "The pad opens from the menu bar only." : "Saved. If nothing happens when you press it, another app may be using it too.", isWarning: false)
     }
     private func refresh() {
@@ -53,7 +56,7 @@ final class ShortcutPanel: NSObject, NSWindowDelegate {
     }
     private func say(_ text: String, isWarning: Bool) {
         message.stringValue = text; message.font = .systemFont(ofSize: 13, weight: isWarning ? .semibold : .regular)
-        NSAccessibility.post(element: field, notification: .announcementRequested, userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        if isOpen { Voice.say(text, from: panel) }
     }
     var text: [String] { [field.shown, message.stringValue] }
 
@@ -62,7 +65,9 @@ final class ShortcutPanel: NSObject, NSWindowDelegate {
         let title = NSTextField(labelWithString: "Shortcut for the pad")
         title.font = .systemFont(ofSize: 15, weight: .semibold); title.textColor = PlainSheet.ink(1)
         put(title, NSRect(x: 16, y: 17, width: 220, height: 19))
-        put(IconButton("Close", .close) { [weak self] in self?.hide() }, NSRect(x: w - 38, y: 14, width: 26, height: 26))
+        let close = IconButton("Close", .close) { [weak self] in self?.hide() }
+        close.isReachable = true
+        put(close, NSRect(x: w - 38, y: 14, width: 26, height: 26))
         put(field, NSRect(x: 16, y: 52, width: w - 32, height: 56))
         message.textColor = PlainSheet.ink(0.8)
         put(message, NSRect(x: 16, y: 118, width: w - 32, height: 36))
@@ -92,6 +97,9 @@ final class KeyField: NSView {
     func take(_ event: NSEvent) {
         let flags = event.modifierFlags.intersection([.control, .option, .shift, .command])
         if event.keyCode == 53, flags.isEmpty { onCancel?(); return }
+        // Tab goes to the buttons.
+        if event.keyCode == 48, flags.isEmpty { window?.selectNextKeyView(nil); return }
+        if event.keyCode == 48, flags == .shift { window?.selectPreviousKeyView(nil); return }
         if !event.isARepeat { onKeys?(Shortcut(key: Int(event.keyCode), flags)) }
     }
     /// Shows the keys you hold before the last one is pressed.

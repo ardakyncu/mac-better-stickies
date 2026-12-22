@@ -8,7 +8,7 @@ enum PadRow: Hashable {
 /// The scrolling stack of notes, with the icons that appear over the note you point at.
 final class PadList: NSView {
     unowned let host: NoteHost
-    private let isWindow: Bool
+    let isWindow: Bool
     private let toolbar: NoteToolbar, grip = GripView(), dropLine = FlippedView(), message = label(size: 15)
     private(set) var rows: [PadRow] = []
     private var views: [PadRow: NSView] = [:]
@@ -110,9 +110,9 @@ final class PadList: NSView {
         case .note: return NoteView(note, host: host)
         case .archived:
             return QuietRow(QuietRow.preview(note), detail: note.archivedByPad ? "Untouched since \(QuietRow.day(note.edited))" : "Archived \(QuietRow.day(note.archived!))",
-                            action: "Restore", run: { app.restore(id) }, delete: { app.delete(id) }) { [weak self] in self?.place() }
+                            action: "Restore", run: { app.restore(id) }, delete: { app.delete(id) }, id: id, list: self)
         case .pulledOut:
-            return QuietRow(note.title, detail: "Pulled out", action: "Show", run: { app.reveal(id) }, delete: nil) { [weak self] in self?.place() }
+            return QuietRow(note.title, detail: "Pulled out", action: "Show", run: { app.reveal(id) }, delete: nil, id: id, list: self)
         }
     }
 
@@ -129,11 +129,55 @@ final class PadList: NSView {
     var noteViews: [NoteView] { rows.prefix(shown).compactMap { views[$0] as? NoteView } }
     var focusedNote: String? { noteViews.first { $0.isFocused }?.id }
 
-    func neighbour(of view: NoteView, up: Bool) -> NoteView? {
-        let ids = rows.compactMap { row -> String? in if case .note(let id) = row { return id } else { return nil } }
-        guard let i = ids.firstIndex(of: view.id) else { return nil }
-        let n = up ? i - 1 : i + 1
-        return ids.indices.contains(n) ? noteView(ids[n]) : nil
+    // MARK: Keyboard
+
+    /// Puts the cursor in this note, or selects an archived one.
+    @discardableResult func focusRow(_ i: Int, atEnd: Bool = false) -> Bool {
+        guard rows.indices.contains(i) else { return false }
+        if i >= shown { shown = i + Self.page; place() }
+        guard let view = views[rows[i]] else { return false }
+        if let note = view as? NoteView { note.focus(atEnd: atEnd) } else { window?.makeFirstResponder(view) }
+        view.scrollToVisible(view.bounds)
+        return true
+    }
+    /// Goes to the next note, or from the first one up to the search line.
+    func step(from id: String, up: Bool) {
+        guard let i = rows.firstIndex(where: { $0.id == id }) else { return }
+        if !focusRow(up ? i - 1 : i + 1, atEnd: up), up { (host as? PadController)?.focusSearch() }
+    }
+    /// For actions that take a note away: the cursor goes to the one that comes next.
+    func after(_ id: String, _ act: () -> Void) {
+        let i = rows.firstIndex { $0.id == id } ?? 0
+        act()
+        guard !isWindow else { return }
+        if !focusRow(min(i, rows.count - 1)) { (host as? PadController)?.focusSearch() }
+    }
+
+    /// The notes this one can change places with, itself included.
+    private func group(of id: String) -> [String] {
+        guard !isWindow, host.searchTerms.isEmpty, id != host.app.book.draft, let note = host.app.book[id], rows.contains(.note(id)) else { return [] }
+        return host.app.book.onPad.filter { $0.pinned == note.pinned }.map(\.id)
+    }
+    func canMove(_ id: String, up: Bool) -> Bool { let g = group(of: id); return g.count > 1 && id != (up ? g.first : g.last) }
+    func move(_ id: String, up: Bool) {
+        let g = group(of: id)
+        guard let i = g.firstIndex(of: id), canMove(id, up: up) else { return }
+        host.app.book.move(id, to: up ? i - 1 : i + 1)
+        host.app.refresh()
+        if let view = noteView(id) { view.scrollToVisible(view.bounds) }
+        Voice.say("\(up ? i : i + 2) of \(g.count)")
+    }
+
+    // MARK: VoiceOver
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .list }
+    override func accessibilityLabel() -> String? { isWindow ? "Note" : (host as? PadController)?.showsArchive == true ? "Archived notes" : host.searchTerms.isEmpty ? "Notes" : "Found notes" }
+    /// From top to bottom, with the icons right after their note.
+    override func accessibilityChildren() -> [Any]? {
+        var all: [NSView] = message.isHidden ? [] : [message]
+        for row in rows.prefix(shown) { if let v = views[row] { all.append(v); if !toolbar.isHidden, toolbar.target == row.id { all.append(toolbar) } } }
+        return NSAccessibility.unignoredChildren(from: all)
     }
 
     // MARK: Icons
@@ -198,7 +242,8 @@ final class GripView: NSView {
     init() {
         super.init(frame: .zero)
         toolTip = "Drag to move"
-        setAccessibilityElement(true); setAccessibilityLabel("Drag to move")
+        // VoiceOver offers Move Up and Move Down on the note instead.
+        setAccessibilityElement(false); setAccessibilityLabel("Drag to move")
     }
     required init?(coder: NSCoder) { fatalError() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -266,6 +311,7 @@ final class NoteToolbar: NSView {
         always = isWindow ? [more] : [pin, act("Pull out", .pullOut) { app, id, _ in app.pullOut(id) }, more]
         dots = [ColourDot(nil) { [weak self] in self?.pick(nil) }] + NoteColour.allCases.map { c in ColourDot(c) { [weak self] in self?.pick(c) } }
         (dots + extra + always).forEach(addSubview)
+        setAccessibilityElement(true); setAccessibilityRole(.toolbar); setAccessibilityLabel("Icons for this note")
     }
     private func pick(_ colour: NoteColour?) { if let id = target { app.setColour(id, colour); onAct?() } }
     required init?(coder: NSCoder) { fatalError() }
@@ -295,24 +341,58 @@ final class NoteToolbar: NSView {
 }
 
 /// An archived or pulled-out note in the list: text you can read and copy, with one action.
+/// With the keyboard: Return for the action, Delete to delete, Space to show all of it.
 final class QuietRow: NSView, Restyled {
+    private let id: String, act: () -> Void, remove: (() -> Void)?
+    private weak var list: PadList?
     private let text: NSTextField, detail: NSTextField, action: WordButton
     private var deleteButton: IconButton?, unfold: IconButton!
     private var isLong = false, open = false
     var showsRule = false { didSet { needsDisplay = true } }
 
-    init(_ preview: String, detail: String, action: String, run: @escaping () -> Void, delete: (() -> Void)?, resized: @escaping () -> Void) {
+    init(_ preview: String, detail: String, action: String, run: @escaping () -> Void, delete: (() -> Void)?, id: String, list: PadList) {
+        self.id = id; self.list = list; act = run; remove = delete
         text = NSTextField(wrappingLabelWithString: preview)
         self.detail = label(detail); self.action = WordButton(action, run)
         super.init(frame: .zero)
         text.textColor = Look.text; text.isSelectable = true
         restyle()
-        unfold = IconButton("Show all", .unfold) { [weak self] in self?.open.toggle(); resized() }
+        unfold = IconButton("Show all", .unfold) { [weak self] in self?.toggle() }
         [text, self.detail, self.action, unfold].forEach(addSubview)
         if let delete { let b = IconButton("Delete", .delete, delete); deleteButton = b; addSubview(b) }
+        setAccessibilityElement(true); setAccessibilityRole(.group)
     }
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
+    private func toggle() { open.toggle(); list?.place() }
+
+    // MARK: Keyboard and VoiceOver
+
+    /// A click still ends editing, as it does everywhere on the pad.
+    override var acceptsFirstResponder: Bool { NSApp.currentEvent?.type != .leftMouseDown }
+    override func becomeFirstResponder() -> Bool { needsDisplay = true; return true }
+    override func resignFirstResponder() -> Bool { needsDisplay = true; return true }
+    override func keyDown(with event: NSEvent) {
+        guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return super.keyDown(with: event) }
+        let shift = event.modifierFlags.contains(.shift)
+        switch event.keyCode {
+        case 125: list?.step(from: id, up: false)
+        case 126: list?.step(from: id, up: true)
+        case 48: list?.step(from: id, up: shift)
+        case 36, 76: if remove == nil { act() } else { list?.after(id, act) } // "Show" goes to another window.
+        case 51, 117: if let remove { list?.after(id, remove) }
+        case 49, 123, 124: if isLong { toggle() }
+        default: super.keyDown(with: event)
+        }
+    }
+    override func accessibilityLabel() -> String? { list?.host.app.book[id]?.title }
+    override func accessibilityValue() -> Any? { detail.stringValue }
+    override func accessibilityHelp() -> String? { "Return: \(action.title)" + (remove == nil ? "" : ", Delete: delete") }
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        var all = [NSAccessibilityCustomAction(name: action.title) { [weak self] in self?.act(); return true }]
+        if let remove { all.append(NSAccessibilityCustomAction(name: "Delete") { remove(); return true }) }
+        return all
+    }
 
     func restyle() { text.font = Look.font }
 
@@ -366,5 +446,9 @@ final class QuietRow: NSView, Restyled {
     override func draw(_ dirtyRect: NSRect) {
         if Look.isCards { Look.box.setFill(); NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10).fill() }
         if showsRule { Look.faint.setFill(); NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill() }
+        if window?.firstResponder === self {
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 2), xRadius: 9, yRadius: 9)
+            ring.lineWidth = 2; Look.ink(0.62).setStroke(); ring.stroke()
+        }
     }
 }

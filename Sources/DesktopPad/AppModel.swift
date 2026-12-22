@@ -8,6 +8,8 @@ final class AppModel {
     private(set) var pad: PadController!
     private(set) lazy var appearance = AppearancePanel(app: self)
     private(set) lazy var shortcutPanel = ShortcutPanel(app: self)
+    /// True until you type something: then Undo brings back the note, not your last words.
+    private(set) var toastIsLatest = false
     private(set) var windows: [String: NoteWindow] = [:]
     private var histories: [String: NoteHistory] = [:]
     private(set) var toast: Toast?
@@ -76,7 +78,7 @@ final class AppModel {
         for id in out where windows[id] == nil { windows[id] = NoteWindow(id: id, app: self) }
     }
 
-    func noteEdited(_ id: String) { pad.refreshPill(); windows[id]?.refreshPill() }
+    func noteEdited(_ id: String) { toastIsLatest = false;  pad.refreshPill(); windows[id]?.refreshPill() }
 
     // MARK: Shortcut
 
@@ -221,6 +223,7 @@ final class AppModel {
     func say(_ text: String, undo: (() -> Void)? = nil, finish: (() -> Void)? = nil, waitsForPad: Bool = false) {
         endToast()
         toast = Toast(text: text, undo: undo, finish: finish, waitsForPad: waitsForPad)
+        toastIsLatest = undo != nil && !waitsForPad
         if !waitsForPad || pad.place == .front { startToastTimer() }
         pad.refreshFooter()
     }
@@ -228,7 +231,7 @@ final class AppModel {
     func startToastTimer() {
         guard let toast else { return }
         toastTimer?.invalidate()
-        toastTimer = .scheduledTimer(withTimeInterval: toast.undo == nil ? Self.toastTime.plain : Self.toastTime.undo, repeats: false) { [weak self] _ in self?.endToast() }
+        toastTimer = .scheduledTimer(withTimeInterval: (toast.undo == nil ? Self.toastTime.plain : Self.toastTime.undo) * (Voice.isOn ? 3 : 1), repeats: false) { [weak self] _ in self?.endToast() }
     }
     private func endToast() {
         toastTimer?.invalidate(); toastTimer = nil

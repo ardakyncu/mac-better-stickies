@@ -6,6 +6,8 @@ final class PadPanel: NSPanel {
     var onMouseDown: (() -> Void)?
     var onFocus: (() -> Void)?
     var onUndo: (() -> Void)?
+    /// A shortcut that nothing else used, and Esc when nothing has the cursor.
+    var onCommand: ((NSEvent) -> Bool)?, onCancel: (() -> Void)?
     /// On the desktop the pad must never take the keyboard, not even when the app starts.
     var allowsKey = false
     /// Self-test only: windows stay invisible and never take the keyboard.
@@ -48,6 +50,11 @@ final class PadPanel: NSPanel {
         return searchEditor
     }
     @objc func undo(_ sender: Any?) { onUndo?() }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if super.performKeyEquivalent(with: event) { return true }
+        return event.type == .keyDown && !event.modifierFlags.isDisjoint(with: [.command, .control]) && onCommand?(event) == true
+    }
+    override func keyDown(with event: NSEvent) { if event.keyCode == 53, let onCancel { onCancel() } else { super.keyDown(with: event) } }
 
     /// Hands the keyboard back to the app you came from, while the window stays visible.
     func releaseKeyboard() {
@@ -101,7 +108,7 @@ final class StripView: NSView {
     }
     var pillText: String { title.stringValue + (meta.stringValue.isEmpty ? "" : " | " + meta.stringValue) }
 
-    override func accessibilityLabel() -> String? { (isCollapsed ? "Open " : "Collapse ") + name }
+    override func accessibilityLabel() -> String? { isCollapsed ? "Open \(name): \(pillText.replacingOccurrences(of: " | ", with: ", "))" : "Collapse \(name)" }
     override func accessibilityPerformPress() -> Bool { onClick?(); return true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
@@ -190,6 +197,7 @@ class Surface: NSObject, NSWindowDelegate {
     }
 
     var tint: NoteColour? { nil }
+    var notes: PadList? { nil }
     /// Applies the current theme.
     func restyle() {
         sheet.tint = tint

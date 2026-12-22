@@ -70,6 +70,22 @@ enum Icon: String {
 /// A button that also works with the first click, while another app is in front.
 class DrawnButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    /// In the small panels every button can be reached with Tab, whatever is set in System Settings.
+    var isReachable = false
+    override var acceptsFirstResponder: Bool { isReachable ? NSApp.currentEvent?.type != .leftMouseDown : super.acceptsFirstResponder }
+    override var canBecomeKeyView: Bool { isReachable ? !isHiddenOrHasHiddenAncestor : super.canBecomeKeyView }
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill() }
+    override func keyDown(with event: NSEvent) {
+        guard isReachable else { return super.keyDown(with: event) }
+        switch event.keyCode {
+        case 123, 126: window?.selectPreviousKeyView(nil)
+        case 124, 125: window?.selectNextKeyView(nil)
+        case 36, 49, 76: if !event.isARepeat { performClick(nil) }
+        case 48: if event.modifierFlags.contains(.shift) { window?.selectPreviousKeyView(nil) } else { window?.selectNextKeyView(nil) }
+        default: super.keyDown(with: event)
+        }
+    }
 }
 
 /// A small icon button. The name is both its tooltip and what VoiceOver reads.
