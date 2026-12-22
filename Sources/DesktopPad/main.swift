@@ -51,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func showAppearance() { app.pad.setCollapsed(false); app.pad.bringForward(focus: false); app.appearance.show() }
     @objc func toggleSync() { app.syncs.toggle() }
     @objc func showSyncFolder() { NSWorkspace.shared.open(app.sync.folder.root) }
+    @objc func showShortcut() { app.shortcutPanel.show() }
     @objc func export() { app.chooseExport() }
     @objc func resetPlace() { app.pad.resetPlace() }
     @objc func setArchiveDays(_ sender: NSMenuItem) { app.archiveDays = sender.tag }
@@ -60,12 +61,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         status.button?.image = NSImage(systemSymbolName: "note.text", accessibilityDescription: "Pad")
         let menu = NSMenu()
         menu.delegate = self
-        padItem = item("Bring Pad to Front", #selector(bringPad), "n", [.control, .option])
+        padItem = item("Bring Pad to Front", #selector(bringPad))
         hideItem = item("Hide Pad", #selector(hidePad))
         menu.addItem(padItem); menu.addItem(hideItem)
-        if !app.pad.hotKey.isRegistered { menu.addItem(NSMenuItem(title: "⌃⌥N is used by another app", action: nil, keyEquivalent: "")) }
         menu.addItem(item("New Note", #selector(newNote)))
         menu.addItem(item("Appearance…", #selector(showAppearance)))
+        menu.addItem(item("Shortcut…", #selector(showShortcut)))
         menu.addItem(.separator())
         let archive = NSMenuItem(title: "Archive Untouched Notes", action: nil, keyEquivalent: "")
         for (title, days) in [("After 7 Days", 7), ("After 14 Days", 14), ("After 30 Days", 30), ("Never", 0)] {
@@ -96,6 +97,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         padItem.title = !isVisible ? "Show Pad" : isFront ? "Send Pad to Desktop" : "Bring Pad to Front"
         padItem.action = isFront && isVisible ? #selector(sendPadBack) : #selector(bringPad)
         hideItem.isHidden = !isVisible
+        let keys = app.pad.hotKey.shortcut
+        padItem.keyEquivalent = keys?.menuKey ?? ""; padItem.keyEquivalentModifierMask = keys?.flags ?? []
         syncItem.state = app.syncs ? .on : .off
         syncStatus.isHidden = !app.syncs; syncFolder.isHidden = !app.syncs
         syncStatus.title = app.sync.status.text

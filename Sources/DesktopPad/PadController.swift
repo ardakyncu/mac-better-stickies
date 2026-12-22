@@ -31,7 +31,7 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
         panel.onMouseDown = { [weak self] in if self?.place == .desktop { self?.bringForward(focus: false) } }
         panel.onFocus = { [weak self] in self?.focusMoved() }
         panel.onUndo = { [weak self] in self?.app.undoToast() }
-        hotKey = HotKey(keyCode: kVK_ANSI_N, modifiers: controlKey | optionKey) { [weak self] in self?.toggle() }
+        hotKey = HotKey(app.shortcut) { [weak self] in self?.toggle() }
         restorePlace()
         applyPlace(.desktop)
         reload()

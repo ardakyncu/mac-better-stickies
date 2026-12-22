@@ -22,7 +22,7 @@ enum TestHook {
     }
 
     private static func run(_ command: String, _ arg: String, _ app: AppModel) {
-        let pad = app.pad!, windows = [pad.panel] + app.windows.values.map(\.panel) + (app.appearance.isOpen ? [app.appearance.panel] : [])
+        let pad = app.pad!, windows = [pad.panel] + app.windows.values.map(\.panel) + (app.appearance.isOpen ? [app.appearance.panel] : []) + (app.shortcutPanel.isOpen ? [app.shortcutPanel.panel] : [])
         switch command {
         case "toggle": pad.toggle()
         case "pick": // The same without showing the menu: "before,title" or "after,title" says when the pad loses the keyboard.
@@ -44,6 +44,14 @@ enum TestHook {
             }
             RunLoop.main.add(pick, forMode: .common)
             delegate.status.button?.performClick(nil)
+        case "shortcut": // "show", "hide", or keys such as "45,ctrl,opt"
+            let p = arg.components(separatedBy: ",")
+            if arg == "show" { app.shortcutPanel.show() } else if arg == "hide" { app.shortcutPanel.hide() } else {
+                var f = NSEvent.ModifierFlags(); for (n, m) in [("ctrl", NSEvent.ModifierFlags.control), ("opt", .option), ("shift", .shift), ("cmd", .command)] where p.contains(n) { f.insert(m) }
+                let field = app.shortcutPanel.panel.contentView!.subviews.compactMap { $0 as? KeyField }.first!
+                field.take(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: f, timestamp: 0, windowNumber: app.shortcutPanel.panel.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(p[0])!)!)
+            }
+        case "export": app.export(into: URL(fileURLWithPath: arg))
         case "sync": app.syncs = arg == "on"
 
         case "front": pad.setCollapsed(false); pad.bringForward(focus: true)
@@ -166,7 +174,7 @@ enum TestHook {
             switch row { case .note: return n.body; case .archived: return "ARCHIVED " + n.body; case .pulledOut: return "OUT " + n.body }
         }
         let grid = table(app), html = Clipboard.board.data(forType: .html).flatMap { NSAttributedString(html: $0, documentAttributes: nil) }
-        return ["ignored": PadPanel.ignored, "sync": app.sync.status.text, "menu": titles, "cell": grid?.cell.map { "\($0.row),\($0.column)" } ?? "", "tableFrame": grid.map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height] } ?? [], "tableWidth": grid?.gridWidth ?? 0,
+        return ["shortcut": app.shortcutPanel.text + [app.pad.hotKey.shortcut?.text ?? "none", "\(app.pad.hotKey.isRegistered)", "\(app.shortcutPanel.isOpen)"], "ignored": PadPanel.ignored, "sync": app.sync.status.text, "menu": titles, "cell": grid?.cell.map { "\($0.row),\($0.column)" } ?? "", "tableFrame": grid.map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height] } ?? [], "tableWidth": grid?.gridWidth ?? 0,
                 "totals": grid?.shownTotals ?? [], "editor": grid?.text.map { [$0.frame.height, $0.isHidden ? 0 : 1] } ?? [], "html": html?.string ?? "",
                 "look": "\(Look.theme.name) \(Look.theme.paper ?? "auto") \(Look.theme.font) \(Look.theme.spacing) \(Look.theme.style) \(Look.theme.clear) \(Look.coloursNotes)", "panel": app.appearance.isOpen, "beside": app.appearance.isOpen ? !app.appearance.panel.frame.intersects(f) : true,
                 "colours": pad.list.noteViews.map { $0.tint?.rawValue ?? "" }, "place": pad.place == .front ? "front" : "desktop", "level": p.level.rawValue, "key": p.isKeyWindow, "visible": p.isVisible,

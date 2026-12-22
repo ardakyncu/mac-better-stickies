@@ -7,6 +7,7 @@ final class AppModel {
     let store: DiskStore, book: NoteBook, defaults: UserDefaults, sync: CloudSync
     private(set) var pad: PadController!
     private(set) lazy var appearance = AppearancePanel(app: self)
+    private(set) lazy var shortcutPanel = ShortcutPanel(app: self)
     private(set) var windows: [String: NoteWindow] = [:]
     private var histories: [String: NoteHistory] = [:]
     private(set) var toast: Toast?
@@ -76,6 +77,19 @@ final class AppModel {
     }
 
     func noteEdited(_ id: String) { pad.refreshPill(); windows[id]?.refreshPill() }
+
+    // MARK: Shortcut
+
+    /// Nil when there should be none.
+    var shortcut: Shortcut? {
+        guard let saved = defaults.data(forKey: "shortcut") else { return .standard }
+        return saved.isEmpty ? nil : (try? JSONDecoder().decode(Shortcut.self, from: saved)) ?? .standard
+    }
+    func setShortcut(_ new: Shortcut?) -> Bool {
+        guard pad.hotKey.use(new) else { return false }
+        defaults.set(new.flatMap { try? JSONEncoder().encode($0) } ?? Data(), forKey: "shortcut")
+        return true
+    }
 
     // MARK: Sync
 
