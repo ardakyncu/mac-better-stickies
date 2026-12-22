@@ -4,7 +4,7 @@ import AppKit
 final class NoteWindow: Surface, NoteHost {
     let id: String
     unowned let app: AppModel
-    private var list: PadList!
+    private(set) var list: PadList!
     private var close: IconButton!
     private static let minimum = NSSize(width: 180, height: 110)
 

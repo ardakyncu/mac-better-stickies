@@ -138,9 +138,9 @@ final class PadList: NSView {
 
     // MARK: Icons
 
-    override func mouseMoved(with event: NSEvent) { hover(convert(event.locationInWindow, from: nil)) }
-    override func mouseEntered(with event: NSEvent) { hover(convert(event.locationInWindow, from: nil)) }
-    override func mouseExited(with event: NSEvent) { hovered = nil; updateToolbar() }
+    override func mouseMoved(with event: NSEvent) { if !PadPanel.ignoresMouse() { hover(convert(event.locationInWindow, from: nil)) } }
+    override func mouseEntered(with event: NSEvent) { if !PadPanel.ignoresMouse() { hover(convert(event.locationInWindow, from: nil)) } }
+    override func mouseExited(with event: NSEvent) { if !PadPanel.ignoresMouse() { hovered = nil; updateToolbar() } }
     /// A click on empty space ends editing.
     override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(nil) }
 

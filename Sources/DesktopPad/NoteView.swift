@@ -254,10 +254,12 @@ final class CodePart: NSView, PartView {
 }
 
 final class ImagePart: NSView, PartView {
-    private let alt: String, file: String, image: NSImage?, removeButton: IconButton
+    private let alt: String, file: String, source: URL, removeButton: IconButton
+    private var image: NSImage?
     init(alt: String, file: String, folder: URL, remove: @escaping (ImagePart) -> Void) {
         self.alt = alt; self.file = file
-        image = NSImage(contentsOf: folder.appendingPathComponent(file))
+        source = folder.appendingPathComponent(file)
+        image = NSImage(contentsOf: source)
         var run: () -> Void = {}
         removeButton = IconButton("Remove image", .delete) { run() }
         super.init(frame: .zero)
@@ -274,6 +276,12 @@ final class ImagePart: NSView, PartView {
     override var isFlipped: Bool { true }
     override func mouseEntered(with event: NSEvent) { removeButton.isHidden = false; needsDisplay = true }
     override func mouseExited(with event: NSEvent) { removeButton.isHidden = true; needsDisplay = true }
+
+    /// Tries again when the image was not there yet. It may arrive later than its note.
+    func look() {
+        guard image == nil, let found = NSImage(contentsOf: source) else { return }
+        image = found; needsDisplay = true
+    }
 
     private func fitted(_ width: CGFloat) -> NSSize {
         guard let size = image?.size, size.width > 0, size.height > 0 else { return NSSize(width: width, height: 44) }
@@ -340,6 +348,8 @@ final class NoteView: NSView, PadTextOwner, Restyled {
     var hasBackground: Bool { host.hasNoteBackgrounds && (Look.isCards || tint != nil) }
     func restyle() { appearance = tint.flatMap { Look.appearance($0) } }
 
+    /// True in the middle of typing an accent or a character that takes several keys.
+    var isComposing: Bool { parts.contains { $0.text?.hasMarkedText() == true } }
     var isFocused: Bool { (window?.firstResponder as? NSView)?.isDescendant(of: self) ?? false }
     private var focusedPart: Int? { parts.firstIndex { $0.text != nil && window?.firstResponder === $0.text } }
     private var body: String { Markdown.join(parts.map(\.segment)) }
@@ -378,7 +388,14 @@ final class NoteView: NSView, PadTextOwner, Restyled {
     /// Reloads when the note changed somewhere else, for example through Undo.
     func refresh() {
         guard !editing else { return }
-        if let note = app.book[id], note.body != body { load(note.body) }
+        if let note = app.book[id], note.body != body {
+            // Another Mac may change the note you are in. The cursor stays about where it was, and Undo brings the old text back.
+            let at = focusedPart.map { ($0, parts[$0].text?.selectedRange().location ?? 0, (parts[$0] as? TablePart)?.cell) }
+            if at != nil { remember() }
+            load(note.body)
+            if let (part, location, cell) = at { focus(part: min(part, parts.count - 1), at: location, cell: cell) }
+        }
+        for case let image as ImagePart in parts { image.look() }
         refreshPlaceholder(); refreshTerms(); restyle(); needsDisplay = true
     }
     private func refreshPlaceholder() { if parts.count == 1 { (parts[0] as? TextPart)?.placeholder = isDraft ? "New note" : "Note" } }

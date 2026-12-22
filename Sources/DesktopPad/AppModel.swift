@@ -4,7 +4,7 @@ import AppKit
 final class AppModel {
     struct Toast { var text: String; var undo: (() -> Void)?; var finish: (() -> Void)?; var waitsForPad: Bool }
 
-    let store: DiskStore, book: NoteBook, defaults: UserDefaults
+    let store: DiskStore, book: NoteBook, defaults: UserDefaults, sync: CloudSync
     private(set) var pad: PadController!
     private(set) lazy var appearance = AppearancePanel(app: self)
     private(set) var windows: [String: NoteWindow] = [:]
@@ -15,18 +15,21 @@ final class AppModel {
     private var toastTimer: Timer?, tidyTimer: Timer?
     /// Shown in the pad until it is solved.
     private(set) var problem: String? { didSet { pad?.refreshFooter() } }
+    /// The same for syncing, so that one cannot hide the other.
+    private(set) var syncProblem: String? { didSet { if syncProblem != oldValue { pad?.refreshFooter() } } }
     var imageFolder: URL { store.imageFolder }
     var archiveDays: Int {
         get { defaults.object(forKey: "archiveDays") as? Int ?? 14 }
         set { defaults.set(newValue, forKey: "archiveDays"); tidy() }
     }
 
-    init(folder: URL, defaults: UserDefaults) throws {
+    init(folder: URL, defaults: UserDefaults, shared: SyncFolder, mac: String = CloudSync.thisMac) throws {
         self.defaults = defaults
         let saved = defaults.data(forKey: "look").flatMap { try? JSONDecoder().decode(Theme.self, from: $0) }
         Look.use(saved ?? .plain, coloursNotes: defaults.bool(forKey: "coloursNotes"))
         store = try DiskStore(folder: folder)
         book = NoteBook(store: store)
+        sync = CloudSync(folder: shared, book: book, store: store, mac: mac)
         if let text = store.takeOldPadText() { book.add(text.trimmingCharacters(in: .newlines)) }
         store.finishOldPadText()
         for note in book.notes.values where note.isBlank { book.purge(note.id) }
@@ -37,7 +40,11 @@ final class AppModel {
         pad.restyle()
         syncWindows()
         if let file = store.recovered { problem = "The notes file was damaged. It is kept as \(file.lastPathComponent)." }
-        tidy()
+        sync.isBusy = { [weak self] id in self?.isComposing(id) ?? false }
+        sync.onArrival = { [weak self] copies in self?.arrived(copies) }
+        sync.onStatus = { [weak self] in if case .problem(let text) = $0 { self?.syncProblem = text } else if $0 != .working { self?.syncProblem = nil } }
+        // Other Macs may have used these notes since. Hear from them first.
+        if syncs { sync.start(); DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in self?.tidy() } } else { tidy() }
         tidyTimer = .scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.tidy() }
         // "Reduce transparency" and "Increase contrast" in System Settings count at once.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -69,6 +76,25 @@ final class AppModel {
     }
 
     func noteEdited(_ id: String) { pad.refreshPill(); windows[id]?.refreshPill() }
+
+    // MARK: Sync
+
+    var syncs: Bool {
+        get { defaults.bool(forKey: "syncs") }
+        set {
+            guard newValue != syncs else { return }
+            defaults.set(newValue, forKey: "syncs")
+            if newValue { sync.start(); say("Sync is on") } else { sync.stop(); syncProblem = nil; say("Sync is off. Your notes stay here and in iCloud Drive.") }
+        }
+    }
+    private func isComposing(_ id: String) -> Bool {
+        (pad.list.noteViews + windows.values.flatMap(\.list.noteViews)).contains { $0.id == id && $0.isComposing }
+    }
+    private func arrived(_ copies: Int) {
+        refresh()
+        windows.values.forEach { $0.restyle() }
+        if copies > 0, toast?.undo == nil { say(copies == 1 ? "A note was edited on two Macs. Both versions are here." : "\(copies) notes were edited on two Macs. Both versions are here.", waitsForPad: true) }
+    }
 
     // MARK: Appearance
 
@@ -207,6 +233,7 @@ final class AppModel {
 
     func quit() {
         endToast()
+        sync.finish()
         store.flush()
     }
 }

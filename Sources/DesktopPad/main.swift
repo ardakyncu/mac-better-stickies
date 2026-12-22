@@ -4,6 +4,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var app: AppModel!
     var status: NSStatusItem!
     private let archiveMenu = NSMenu()
+    private var syncItem: NSMenuItem!, syncStatus: NSMenuItem!, syncFolder: NSMenuItem!
     private var padItem: NSMenuItem!, hideItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -19,7 +20,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let defaults = test.flatMap { UserDefaults(suiteName: "local.desktoppad." + $0.lastPathComponent) } ?? .standard
         UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 450])
         do {
-            app = try AppModel(folder: test ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("DesktopPad", isDirectory: true), defaults: defaults)
+            app = try AppModel(folder: test ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("DesktopPad", isDirectory: true), defaults: defaults,
+                               shared: test == nil ? SyncFolder(root: SyncFolder.iCloudDrive.appendingPathComponent("Desktop Pad", isDirectory: true), isCloud: true)
+                                   // Tests never touch the real iCloud Drive.
+                                   : SyncFolder(root: ProcessInfo.processInfo.environment["PAD_SYNC"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? test!.appendingPathComponent("shared", isDirectory: true), isCloud: false),
+                               mac: test.flatMap { _ in ProcessInfo.processInfo.environment["PAD_MAC"] } ?? CloudSync.thisMac)
         } catch {
             let alert = NSAlert()
             alert.messageText = "The notes could not be opened"
@@ -44,6 +49,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func newNote() { app.pad.setCollapsed(false); app.pad.bringForward(focus: false); app.pad.newNote() }
     @objc func find() { app.pad.setCollapsed(false); app.pad.bringForward(focus: false); app.pad.focusSearch() }
     @objc func showAppearance() { app.pad.setCollapsed(false); app.pad.bringForward(focus: false); app.appearance.show() }
+    @objc func toggleSync() { app.syncs.toggle() }
+    @objc func showSyncFolder() { NSWorkspace.shared.open(app.sync.folder.root) }
     @objc func resetPlace() { app.pad.resetPlace() }
     @objc func setArchiveDays(_ sender: NSMenuItem) { app.archiveDays = sender.tag }
 
@@ -67,6 +74,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         archiveMenu.delegate = self
         archive.submenu = archiveMenu
         menu.addItem(archive)
+        syncItem = item("Sync with iCloud Drive", #selector(toggleSync))
+        syncStatus = NSMenuItem(title: "", action: nil, keyEquivalent: ""); syncStatus.indentationLevel = 1
+        syncFolder = item("Show Synced Notes in Finder", #selector(showSyncFolder)); syncFolder.indentationLevel = 1
+        [syncItem, syncStatus, syncFolder].forEach(menu.addItem)
         menu.addItem(item("Reset Position", #selector(resetPlace)))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit DesktopPad", action: #selector(NSApplication.terminate(_:)), keyEquivalent: ""))
@@ -83,6 +94,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         padItem.title = !isVisible ? "Show Pad" : isFront ? "Send Pad to Desktop" : "Bring Pad to Front"
         padItem.action = isFront && isVisible ? #selector(sendPadBack) : #selector(bringPad)
         hideItem.isHidden = !isVisible
+        syncItem.state = app.syncs ? .on : .off
+        syncStatus.isHidden = !app.syncs; syncFolder.isHidden = !app.syncs
+        syncStatus.title = app.sync.status.text
+        if app.syncs { app.sync.look() }
     }
     func menuDidClose(_ menu: NSMenu) { if menu === status.menu { app.pad.menuClosed() } }
 

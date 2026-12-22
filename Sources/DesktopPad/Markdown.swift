@@ -72,6 +72,11 @@ enum Markdown {
 
     private static let imageLine = try! NSRegularExpression(pattern: #"^!\[([^\]\n]*)\]\(images/([0-9A-Fa-f-]{36}\.[a-z]{3,4})\)$"#)
 
+    /// The image files a note shows.
+    static func images(in body: String) -> [String] {
+        guard body.contains("](images/") else { return [] }
+        return split(body).compactMap { if case .image(_, let file) = $0 { return file } else { return nil } }
+    }
     private static func image(_ line: String) -> Segment? {
         guard line.hasPrefix("!["), let m = imageLine.firstMatch(in: line, range: NSRange(location: 0, length: line.utf16.count)) else { return nil }
         let s = line as NSString

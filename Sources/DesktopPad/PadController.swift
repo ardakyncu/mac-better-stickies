@@ -147,7 +147,7 @@ final class PadController: Surface, NoteHost, NSTextFieldDelegate {
 
     override func placeNotes() { list?.place() }
     func refreshFooter() {
-        footer.show(problem: app.problem, toast: app.toast?.text, canUndo: app.canUndoToast, archived: app.book.archiveCount, inArchive: showsArchive)
+        footer.show(problem: app.problem ?? app.syncProblem, toast: app.toast?.text, canUndo: app.canUndoToast, archived: app.book.archiveCount, inArchive: showsArchive)
     }
 
     override var pill: (title: String, detail: String) {

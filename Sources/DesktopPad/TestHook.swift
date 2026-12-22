@@ -4,18 +4,18 @@ import AppKit
 /// Lets the self-test drive the app through its own event queue, without touching the user's mouse or keyboard.
 /// Only in debug builds, and only when PAD_DIR points the app at a throwaway folder.
 enum TestHook {
-    private static var clock = 0.0
+    private static var clock = 0.0, titles: [String] = []
     static func install(_ app: AppModel) {
         guard ProcessInfo.processInfo.environment["PAD_DIR"] != nil else { return }
         app.book.now = { Date().addingTimeInterval(clock) }
         let folder = app.store.folder
         Clipboard.board = NSPasteboard(name: .init("local.desktoppad." + folder.lastPathComponent)) // Tests run side by side.
-        if PadPanel.isQuiet { AppModel.toastTime = (1.2, 1) }
+        if PadPanel.isQuiet { AppModel.toastTime = (1.2, 1); CloudSync.times = (0.3, 1, 2, 300) }
         DistributedNotificationCenter.default().addObserver(forName: .init("local.desktoppad.test." + folder.lastPathComponent), object: nil, queue: .main) { note in
             let whole = note.object as? String ?? "", cut = whole.firstIndex(of: ":") ?? whole.endIndex
             let arg = cut < whole.endIndex ? String(whole[whole.index(after: cut)...]) : ""
             run(String(whole[..<cut]), arg, app)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + (whole.hasPrefix("menu:") ? 0.8 : 0.12)) {
                 try? JSONSerialization.data(withJSONObject: state(app), options: [.sortedKeys]).write(to: folder.appendingPathComponent("state.json"), options: .atomic)
             }
         }
@@ -25,6 +25,27 @@ enum TestHook {
         let pad = app.pad!, windows = [pad.panel] + app.windows.values.map(\.panel) + (app.appearance.isOpen ? [app.appearance.panel] : [])
         switch command {
         case "toggle": pad.toggle()
+        case "pick": // The same without showing the menu: "before,title" or "after,title" says when the pad loses the keyboard.
+            guard let menu = delegate.status.menu else { return }
+            let p = arg.split(separator: ",", maxSplits: 1).map(String.init), lose = { pad.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification)) }
+            if p[0] == "before" { lose() }
+            delegate.menuWillOpen(menu)
+            if p[0] == "after" { lose() }
+            titles = menu.items.filter { !$0.isHidden && !$0.isSeparatorItem }.map(\.title)
+            delegate.menuDidClose(menu)
+            if let i = menu.items.firstIndex(where: { $0.title == p.last && !$0.isHidden }) { menu.performActionForItem(at: i) }
+        case "menu": // Opens the real menu in the menu bar and chooses the item with this title.
+            guard let menu = delegate.status.menu else { return }
+            let pick = Timer(timeInterval: 0.4, repeats: false) { _ in
+                titles = menu.items.filter { !$0.isHidden && !$0.isSeparatorItem }.map(\.title)
+                let i = menu.items.firstIndex { $0.title == arg && !$0.isHidden }
+                menu.cancelTracking()
+                if let i { DispatchQueue.main.async { menu.performActionForItem(at: i) } }
+            }
+            RunLoop.main.add(pick, forMode: .common)
+            delegate.status.button?.performClick(nil)
+        case "sync": app.syncs = arg == "on"
+
         case "front": pad.setCollapsed(false); pad.bringForward(focus: true)
         case "collapse": pad.setCollapsed(!pad.isCollapsed)
         case "type": // As the input system delivers it, one character at a time.
@@ -145,7 +166,7 @@ enum TestHook {
             switch row { case .note: return n.body; case .archived: return "ARCHIVED " + n.body; case .pulledOut: return "OUT " + n.body }
         }
         let grid = table(app), html = Clipboard.board.data(forType: .html).flatMap { NSAttributedString(html: $0, documentAttributes: nil) }
-        return ["cell": grid?.cell.map { "\($0.row),\($0.column)" } ?? "", "tableFrame": grid.map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height] } ?? [], "tableWidth": grid?.gridWidth ?? 0,
+        return ["ignored": PadPanel.ignored, "sync": app.sync.status.text, "menu": titles, "cell": grid?.cell.map { "\($0.row),\($0.column)" } ?? "", "tableFrame": grid.map { [$0.frame.minX, $0.frame.minY, $0.frame.width, $0.frame.height] } ?? [], "tableWidth": grid?.gridWidth ?? 0,
                 "totals": grid?.shownTotals ?? [], "editor": grid?.text.map { [$0.frame.height, $0.isHidden ? 0 : 1] } ?? [], "html": html?.string ?? "",
                 "look": "\(Look.theme.name) \(Look.theme.paper ?? "auto") \(Look.theme.font) \(Look.theme.spacing) \(Look.theme.style) \(Look.theme.clear) \(Look.coloursNotes)", "panel": app.appearance.isOpen, "beside": app.appearance.isOpen ? !app.appearance.panel.frame.intersects(f) : true,
                 "colours": pad.list.noteViews.map { $0.tint?.rawValue ?? "" }, "place": pad.place == .front ? "front" : "desktop", "level": p.level.rawValue, "key": p.isKeyWindow, "visible": p.isVisible,

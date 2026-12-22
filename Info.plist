@@ -8,5 +8,6 @@
 <key>CFBundleShortVersionString</key><string>0.1</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>NSFileProviderDomainUsageDescription</key><string>Your notes are kept in the folder "Desktop Pad" in iCloud Drive, so that your other Macs get them too.</string>
 <key>LSUIElement</key><true/>
 </dict></plist>

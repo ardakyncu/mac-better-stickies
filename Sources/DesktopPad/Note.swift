@@ -85,6 +85,8 @@ final class NoteBook {
     private var keys: [String: [UInt8]] = [:]
     private let store: NoteStore
     var now: () -> Date = Date.init
+    /// Called after every change made on this Mac.
+    var onChange: (() -> Void)?
 
     init(store: NoteStore) {
         self.store = store
@@ -98,7 +100,7 @@ final class NoteBook {
     private func set(_ note: Note, save: Bool = true) {
         if notes[note.id]?.body != note.body { keys[note.id] = Array(Self.fold(Self.searchable(note.body)).utf8) }
         notes[note.id] = note
-        if save { store.save(note) }
+        if save { store.save(note); onChange?() }
     }
 
     // MARK: Lists
@@ -217,6 +219,22 @@ final class NoteBook {
 
     func purge(_ id: String) {
         guard notes[id]?.deleted != nil || notes[id]?.isBlank == true else { return }
+        forget(id)
+        onChange?()
+    }
+
+    // MARK: Changes from another Mac
+
+    /// Takes over a note from the shared folder. Returns false when it was the same already.
+    func receive(_ shared: SyncedNote) -> Bool {
+        let old = notes[shared.id], note = shared.note(replacing: old)
+        guard note != old else { return false }
+        set(note, save: false)
+        store.save(note)
+        return true
+    }
+    /// Removes a note that was deleted on another Mac.
+    func forget(_ id: String) {
         notes[id] = nil; keys[id] = nil
         store.purge(id)
     }
@@ -269,7 +287,7 @@ final class NoteBook {
     var imagesInUse: Set<String> {
         var names = Set<String>()
         for note in notes.values {
-            for case .image(_, let file) in Markdown.split(note.body) { names.insert(file) }
+            names.formUnion(Markdown.images(in: note.body))
         }
         return names
     }

@@ -23,7 +23,7 @@ final class DiskStore: NoteStore {
     private var db: OpaquePointer?
     private let queue = DispatchQueue(label: "pad.store", qos: .userInitiated)
     private let lock = NSLock()
-    private var pending: [String: Note?] = [:]
+    private var pending: [String: Note?] = [:], pendingBases: [String: SyncBase?] = [:]
     private var failing = false
 
     init(folder: URL) throws {
@@ -59,6 +59,8 @@ final class DiskStore: NoteStore {
               pinned INTEGER NOT NULL, position REAL NOT NULL, archived REAL, archived_by_pad INTEGER NOT NULL,
               deleted REAL, window TEXT)
             """)
+        // What each note looked like when it was last synced. Older versions of the app ignore this table.
+        try run("CREATE TABLE IF NOT EXISTS synced (id TEXT PRIMARY KEY, name TEXT NOT NULL, file TEXT NOT NULL)")
         guard found < Self.version else { return }
         // Version 2 adds a colour to every note. It only adds, so nothing written before can get lost.
         try run("BEGIN IMMEDIATE")
@@ -106,6 +108,20 @@ final class DiskStore: NoteStore {
         }
     }
 
+    func loadBases() -> [String: SyncBase] {
+        queue.sync {
+            writePending()
+            var q: OpaquePointer?, list: [String: SyncBase] = [:]
+            defer { sqlite3_finalize(q) }
+            guard sqlite3_prepare_v2(db, "SELECT id, name, file FROM synced", -1, &q, nil) == SQLITE_OK else { return [:] }
+            let string = { (i: Int32) in String(decoding: UnsafeRawBufferPointer(start: sqlite3_column_blob(q, i), count: Int(sqlite3_column_bytes(q, i))), as: UTF8.self) }
+            while sqlite3_step(q) == SQLITE_ROW {
+                if let note = try? SyncedNote.read(string(2)).note { list[string(0)] = SyncBase(name: string(1), note: note) }
+            }
+            return list
+        }
+    }
+
     // MARK: Writing
 
     func save(_ note: Note) { enqueue(note.id, note) }
@@ -116,21 +132,27 @@ final class DiskStore: NoteStore {
         queue.async { self.writePending() }
     }
 
+    func saveBase(_ id: String, _ base: SyncBase?) {
+        lock.lock(); pendingBases.updateValue(base, forKey: id); lock.unlock()
+        queue.async { self.writePending() }
+    }
+
     /// Waits until everything is on disk.
     func flush() { queue.sync { self.writePending() } }
 
     private func writePending() {
-        lock.lock(); let batch = pending; pending = [:]; lock.unlock()
-        guard !batch.isEmpty else { return }
+        lock.lock(); let batch = pending, bases = pendingBases; pending = [:]; pendingBases = [:]; lock.unlock()
+        guard !batch.isEmpty || !bases.isEmpty else { return }
         do {
             try run("BEGIN IMMEDIATE")
             for (id, note) in batch { try write(id, note) }
+            for (id, base) in bases { try write(base: base, id) }
             try run("COMMIT")
             if failing { failing = false; DispatchQueue.main.async { self.onSaveProblem?(nil) } }
         } catch {
             sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
             // Keep the changes, unless something newer arrived meanwhile, and try again soon.
-            lock.lock(); pending.merge(batch) { newer, _ in newer }; lock.unlock()
+            lock.lock(); pending.merge(batch) { newer, _ in newer }; pendingBases.merge(bases) { newer, _ in newer }; lock.unlock()
             let message: String
             if case Problem.unusable(let text) = error { message = text } else { message = error.localizedDescription }
             NSLog("DesktopPad could not save: %@", message)
@@ -162,6 +184,15 @@ final class DiskStore: NoteStore {
         date(9, note.deleted)
         if let place = note.window, let json = try? JSONEncoder().encode(place) { bind(10, String(decoding: json, as: UTF8.self)) }
         if let colour = note.colour { bind(11, colour.rawValue) }
+        guard sqlite3_step(q) == SQLITE_DONE else { throw problem() }
+    }
+
+    private func write(base: SyncBase?, _ id: String) throws {
+        var q: OpaquePointer?
+        defer { sqlite3_finalize(q) }
+        guard sqlite3_prepare_v2(db, base == nil ? "DELETE FROM synced WHERE id = ?" : "INSERT OR REPLACE INTO synced (id, name, file) VALUES (?,?,?)", -1, &q, nil) == SQLITE_OK else { throw problem() }
+        let copy = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (i, s) in ([id] + (base.map { [$0.name, $0.note.file] } ?? [])).enumerated() { _ = s.withCString { sqlite3_bind_text(q, Int32(i + 1), $0, Int32(s.utf8.count), copy) } }
         guard sqlite3_step(q) == SQLITE_DONE else { throw problem() }
     }
 

@@ -27,6 +27,9 @@ final class PadPanel: NSPanel {
         if Self.isQuiet { alphaValue = 0; ignoresMouseEvents = true }
     }
 
+    private(set) static var ignored = 0
+    /// While tests run invisibly, the real mouse must not count.
+    static func ignoresMouse() -> Bool { if isQuiet { ignored += 1 }; return isQuiet }
     override var canBecomeKey: Bool { allowsKey && !Self.isQuiet }
     override var canBecomeMain: Bool { false }
 
