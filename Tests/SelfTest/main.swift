@@ -1,6 +1,6 @@
 import AppKit
 // Drives a debug build of the app through its test hook, with throwaway notes and settings.
-// usage: selftest build/debug/DesktopPad.app focus|editing|tables|themes|notes|windows|saving|sync|look [folder for pictures]
+// usage: selftest build/debug/DesktopPad.app focus|editing|tables|themes|notes|windows|saving|sync|extras|look [folder for pictures]
 // Every group except "focus" keeps its windows invisible and never takes the keyboard.
 let app = URL(fileURLWithPath: CommandLine.arguments[1]), group = CommandLine.arguments[2]
 /// The sync group runs two copies of the app, as if on two Macs.
@@ -277,6 +277,27 @@ case "sync":
     try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shared.path)
     swap(); try? FileManager.default.removeItem(at: dir); UserDefaults.standard.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: URL(fileURLWithPath: NSHomeDirectory() + "/Library/Preferences/\(suite).plist")); swap()
     try? FileManager.default.removeItem(at: shared)
+
+case "extras":
+    launch(); let place = dir.appendingPathComponent("out"); try! FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+    let files = { ((try? FileManager.default.subpathsOfDirectory(atPath: place.path)) ?? []).sorted() }
+    for t in ["## Trip\n- [ ] passport", "trip", "Weekend costs\n| Item | Cost |\n|---|---|\n| Hotel | 132 |", "Old idea"] { _ = send("add:" + t) }
+    _ = send("clipimage"); _ = send("front"); _ = send("key:cmd+v"); _ = send("type:A picture"); _ = send("key:esc")
+    _ = send("hover:Old idea"); _ = send("press:More"); _ = send("press:Archive"); wait(1.5)
+    _ = send("export:" + place.path); wait(0.7); s = send("state"); same("export says how many", s.str("footer"), "5 notes exported")
+    let first = files(), top = first.first ?? ""; same("  one readable file per note, archived ones apart", first.filter { $0.hasSuffix(".md") }.map { String($0.dropFirst(top.count + 1)) }, ["A picture.md", "Archive/Old idea.md", "Trip.md", "Weekend costs.md", "trip 2.md"].sorted())
+    same("  with the picture", first.filter { $0.hasSuffix(".png") }.count, 1)
+    _ = send("export:" + place.path); wait(0.7); same("a second export writes over nothing", files().count, 2 * first.count)
+    _ = send("export:/System"); wait(0.7); s = send("state"); same("a place that is not allowed is reported", s.str("footer"), "The notes could not be exported")
+
+    let keys = { (s: [String: Any]) in s["shortcut"] as? [String] ?? [] }
+    s = send("shortcut:show"); same("the window shows the shortcut, which rests meanwhile", [keys(s)[0], keys(s)[3]], ["⌃⌥N", "false"]); let out = CommandLine.arguments[3]; _ = send("render:light,\(out)/shortcut"); _ = send("render:dark,\(out)/shortcut-dark")
+    for (press, why) in [("45", "Hold"), ("45,shift", "Hold"), ("45,opt", "types a character"), ("8,cmd", "Other apps"), ("20,cmd,shift", "macOS already uses"), ("53,cmd", "cannot be used")] { s = send("shortcut:" + press); check("refused: " + press, keys(s)[2] == "⌃⌥N" && keys(s)[1].contains(why) && !keys(s)[1].hasPrefix("Saved"), keys(s)[1]) }
+    _ = send("render:light,\(out)/shortcut-refused")
+    s = send("shortcut:97,ctrl,shift"); check("a new one is saved", keys(s)[2] == "⌃⇧F6" && keys(s)[1].hasPrefix("Saved"), keys(s)); s = send("shortcut:53"); same("Esc closes the window, and it works", Array(keys(s).suffix(3)), ["⌃⇧F6", "true", "false"])
+    crash(); launch(); s = send("state"); same("it survives a force quit", Array(keys(s).suffix(3)), ["⌃⇧F6", "true", "false"])
+    _ = send("shortcut:show"); s = send("press:No shortcut"); same("none", keys(s)[2], "none"); _ = send("shortcut:hide"); crash(); launch(); s = send("state"); same("  stays none", Array(keys(s).suffix(3)), ["none", "false", "false"])
+    _ = send("shortcut:show"); _ = send("press:Back to ⌃⌥N"); s = send("shortcut:hide"); same("back to the first one", Array(keys(s).suffix(3)), ["⌃⌥N", "true", "false"])
 
 case "try": // selftest <app> try <keys to print> <command> <command> ...
     launch(); for c in CommandLine.arguments[4...] { s = send(c); print("[\(c)]", CommandLine.arguments[3].split(separator: ",").map { "\($0)=\(s[String($0)] ?? "")" }.joined(separator: " ").replacingOccurrences(of: "\n", with: "⏎")) }
