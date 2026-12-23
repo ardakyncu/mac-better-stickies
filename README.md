@@ -12,6 +12,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-15%2B-blue" alt="macOS 15 or later">
   <img src="https://img.shields.io/badge/price-free-brightgreen" alt="Free">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT License"></a>
 </p>
 
 <p align="center">
@@ -87,3 +88,7 @@ Turn off **Open at Login** if you turned it on, quit DesktopPad from its menu an
 
 - **Stickies** comes with every Mac. It is a good choice if you want many separate notes spread over the screen.
 - **Apple Notes** is better for long notes, folders, sharing, and notes on your iPhone.
+
+## License
+
+DesktopPad is released under the [MIT License](LICENSE).
