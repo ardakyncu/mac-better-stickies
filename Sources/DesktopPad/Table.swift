@@ -230,7 +230,7 @@ struct Table: Equatable {
 
     // MARK: Spreadsheets
 
-    static let type = NSPasteboard.PasteboardType("local.desktoppad.table")
+    static let type = NSPasteboard.PasteboardType("io.github.ardakyncu.desktoppad.table")
 
     /// Puts the table on the clipboard so that Numbers, Excel and Google Sheets get real cells.
     func copy(to board: NSPasteboard) {
