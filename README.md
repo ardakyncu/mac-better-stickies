@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ardakyncu/mac-better-stickies/releases/latest"><img src="https://img.shields.io/github/v/release/ardakyncu/mac-better-stickies" alt="Latest release"></a>
+  <a href="https://github.com/ardakyncu/desktop-pad/releases/latest"><img src="https://img.shields.io/github/v/release/ardakyncu/desktop-pad" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/macOS-15%2B-blue" alt="macOS 15 or later">
   <img src="https://img.shields.io/badge/price-free-brightgreen" alt="Free">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT License"></a>
@@ -46,7 +46,7 @@ macOS 15 Sequoia or later, on Apple silicon or Intel.
 
 ### Download
 
-1. Download `DesktopPad-x.y.z.zip` from the [latest release](https://github.com/ardakyncu/mac-better-stickies/releases/latest).
+1. Download `DesktopPad-x.y.z.zip` from the [latest release](https://github.com/ardakyncu/desktop-pad/releases/latest).
 2. Unzip it and move `DesktopPad.app` to your Applications folder.
 3. Open DesktopPad. The pad appears on your desktop, and its icon in the menu bar.
 
@@ -63,8 +63,8 @@ To update, quit DesktopPad and replace the app with the new one. Your notes and 
 This needs Swift 6, which comes with Xcode 16 or later and with its Command Line Tools (`xcode-select --install`).
 
 ```bash
-git clone https://github.com/ardakyncu/mac-better-stickies.git
-cd mac-better-stickies
+git clone https://github.com/ardakyncu/desktop-pad.git
+cd desktop-pad
 ./build.sh
 open build/DesktopPad.app
 ```
