@@ -43,7 +43,10 @@ jobs:
 
       - name: Verify app
         run: |
-          lipo build/DesktopPad.app/Contents/MacOS/DesktopPad -verify_arch arm64 x86_64
+          # One at a time: the lipo in Xcode 27 does not take several.
+          for arch in arm64 x86_64; do
+            lipo build/DesktopPad.app/Contents/MacOS/DesktopPad -verify_arch "$arch"
+          done
           codesign --verify --strict build/DesktopPad.app
           plutil -p build/DesktopPad.app/Contents/Info.plist
 
